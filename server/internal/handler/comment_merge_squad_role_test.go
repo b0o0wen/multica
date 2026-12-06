@@ -14,8 +14,9 @@ import (
 // TestMergeCommentIntoPendingTask_SquadRole pins which squad roles a folded
 // comment may land on. The queued run keeps the role it was enqueued with; a
 // run with no squad role yet takes the one the new comment routes to; a
-// member obligation of another squad and a different squad's leader context
-// are never overwritten, so those comments defer instead of merging.
+// member obligation (even of the same squad) and a different squad's leader
+// context are never overwritten by leader input, so those comments defer
+// instead of merging.
 func TestMergeCommentIntoPendingTask_SquadRole(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -30,12 +31,14 @@ func TestMergeCommentIntoPendingTask_SquadRole(t *testing.T) {
 		wantLeader bool
 		wantSquad  string // own | other | none
 	}{
-		{name: "same-squad member turn becomes the leader turn", pendingIs: false, pendingHas: true, incoming: "leader:own", merge: true, wantLeader: true, wantSquad: "own"},
-		{name: "generic turn becomes a member turn", pendingIs: false, pendingHas: false, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
-		{name: "member turn keeps its role under a plain comment", pendingIs: false, pendingHas: true, incoming: "generic", merge: true, wantLeader: false, wantSquad: "own"},
-		{name: "leader turn keeps its role under a member-role comment", pendingIs: true, pendingHas: true, incoming: "member:own", merge: true, wantLeader: true, wantSquad: "own"},
-		{name: "member turn folds another delegation from its own squad", pendingIs: false, pendingHas: true, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
+		{name: "same-squad leader comment continues the leader turn", pendingIs: true, pendingHas: true, incoming: "leader:own", merge: true, wantLeader: true, wantSquad: "own"},
 		{name: "generic turn becomes the leader turn", pendingIs: false, pendingHas: false, incoming: "leader:own", merge: true, wantLeader: true, wantSquad: "own"},
+		{name: "leader comment does not overwrite a same-squad member turn", pendingIs: false, pendingHas: true, incoming: "leader:own"},
+		{name: "generic turn becomes a member turn", pendingIs: false, pendingHas: false, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
+		{name: "member turn folds another delegation from its own squad", pendingIs: false, pendingHas: true, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
+		{name: "leader turn keeps its role under a member-role comment", pendingIs: true, pendingHas: true, incoming: "member:own", merge: true, wantLeader: true, wantSquad: "own"},
+		{name: "member turn keeps its role under a plain comment", pendingIs: false, pendingHas: true, incoming: "generic", merge: true, wantLeader: false, wantSquad: "own"},
+		{name: "leader turn keeps its role under a plain comment", pendingIs: true, pendingHas: true, incoming: "generic", merge: true, wantLeader: true, wantSquad: "own"},
 		{name: "another squad's leader comment does not overwrite a member turn", pendingIs: false, pendingHas: true, incoming: "leader:other"},
 		{name: "another squad's delegation does not overwrite a member turn", pendingIs: false, pendingHas: true, incoming: "member:other"},
 		{name: "another squad's leader comment does not overwrite a leader turn", pendingIs: true, pendingHas: true, incoming: "leader:other"},

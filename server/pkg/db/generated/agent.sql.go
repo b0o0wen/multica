@@ -8008,13 +8008,12 @@ WHERE id = (
       AND t.agent_id = $15
       -- Squad role on merge, as described above the query: a run with no
       -- squad role yet takes the new comment's; otherwise only a role the
-      -- new comment may continue or upgrade it to matches.
+      -- new comment may continue matches. A member turn is never a target
+      -- of leader input.
       AND (
           ($2::uuid IS NOT NULL AND (
               (t.is_leader_task AND t.squad_id = $2::uuid)
-              OR (NOT t.is_leader_task AND (
-                  t.squad_id IS NULL
-                  OR t.squad_id = $2::uuid))))
+              OR (NOT t.is_leader_task AND t.squad_id IS NULL)))
           OR ($2::uuid IS NULL AND (
               $3::uuid IS NULL
               OR t.is_leader_task
@@ -8098,18 +8097,21 @@ type MergeCommentIntoPendingTaskParams struct {
 // index allows only one queued/dispatched task per (issue, agent)) and therefore
 // silently dropped the mismatched-originator comment.
 //
-// Squad role on merge: the queued run keeps the role it already has, and a run
-// with no squad role yet takes the one the new comment routes to. A comment
-// routing to a leader turn continues a same-squad leader turn and makes an
-// unclaimed generic turn or a same-squad member turn the leader turn
-// (leadership reached that member before the run started). A comment routing
-// to a squad-member turn folds into a member turn of that squad or any leader
+// Squad role on merge: the queued run keeps the role it was enqueued with,
+// and only a run with no squad role yet takes the one the new comment routes
+// to. A comment routing to a leader turn continues a same-squad leader turn
+// and makes an unclaimed generic turn the leader turn. It never merges into
+// a member turn, not even of the same squad: a queued member obligation is
+// not overwritten by leader input, so that comment defers and is replayed as
+// the leader turn once the member run completes. A comment routing to a
+// squad-member turn folds into a member turn of that squad or any leader
 // turn, and gives a generic turn its member role. A member turn keeps its
-// member role under any later comment, including a plain human @mention: that
-// run was already going to execute as the squad's member (its env follows the
-// role), so the folded comment does not demote it. Nothing overwrites a
-// member obligation of another squad or a different squad's leader context;
-// when only those match, no row is returned and the caller defers.
+// member role under any later comment, including a plain human @mention:
+// that run was already going to execute as the squad's member (its env
+// follows the role), so the folded comment does not demote it. Nothing
+// overwrites a member obligation of another squad or a different squad's
+// leader context; when only those match, no row is returned and the caller
+// defers.
 //
 // Returns pgx.ErrNoRows when no queued task exists (it was claimed/started
 // between the dedup check and this call, or the only task is already

@@ -2536,8 +2536,10 @@ func commentMergeTerminalOutcome(result commentMergeResult) (status DispatchStat
 // it was enqueued with, and only a run with no squad role yet adopts the one
 // this trigger routes to. So a member turn stays a member turn under a later
 // plain @mention (the run keeps that squad's member env), and a leader turn
-// stays a leader turn under a member-role reply. Which combinations may merge
-// at all is the query's predicate; see MergeCommentIntoPendingTask.
+// stays a leader turn under a member-role reply. Leader input never folds into
+// a member turn, even of the same squad: it defers and is replayed as the
+// leader turn after that run completes. Which combinations may merge at all
+// is the query's predicate; see MergeCommentIntoPendingTask.
 func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, newTriggerCommentID pgtype.UUID, headSha pgtype.Text) commentMergeResult {
 	// Re-attribute the coalescing run to the new comment's human atomically: the
 	// whole attribution snapshot moves, not just the person columns (MUL-4302). An
