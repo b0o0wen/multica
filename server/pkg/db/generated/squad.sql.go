@@ -14,7 +14,7 @@ import (
 const addSquadMember = `-- name: AddSquadMember :one
 INSERT INTO squad_member (squad_id, member_type, member_id, role)
 VALUES ($1, $2, $3, $4)
-RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
 `
 
 type AddSquadMemberParams struct {
@@ -40,6 +40,7 @@ func (q *Queries) AddSquadMember(ctx context.Context, arg AddSquadMemberParams) 
 		&i.Role,
 		&i.CreatedAt,
 		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
@@ -47,7 +48,7 @@ func (q *Queries) AddSquadMember(ctx context.Context, arg AddSquadMemberParams) 
 const archiveSquad = `-- name: ArchiveSquad :one
 UPDATE squad SET archived_at = now(), archived_by = $2, updated_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions
+RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode
 `
 
 type ArchiveSquadParams struct {
@@ -71,6 +72,7 @@ func (q *Queries) ArchiveSquad(ctx context.Context, arg ArchiveSquadParams) (Squ
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
@@ -89,7 +91,7 @@ func (q *Queries) CountSquadMembers(ctx context.Context, squadID pgtype.UUID) (i
 const createSquad = `-- name: CreateSquad :one
 INSERT INTO squad (workspace_id, name, description, leader_id, creator_id, avatar_url)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions
+RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode
 `
 
 type CreateSquadParams struct {
@@ -124,12 +126,35 @@ func (q *Queries) CreateSquad(ctx context.Context, arg CreateSquadParams) (Squad
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
+const deleteSquadMembersByMember = `-- name: DeleteSquadMembersByMember :exec
+DELETE FROM squad_member AS sm
+USING squad AS s
+WHERE sm.squad_id = s.id
+  AND s.workspace_id = $1
+  AND sm.member_type = 'member'
+  AND sm.member_id = $2
+`
+
+type DeleteSquadMembersByMemberParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+}
+
+// Squad membership carries no FK to member, so member removal must prune it in
+// the same application transaction: a re-invited user must not rejoin squads
+// silently. Scoped to the workspace so the user's squads elsewhere survive.
+func (q *Queries) DeleteSquadMembersByMember(ctx context.Context, arg DeleteSquadMembersByMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteSquadMembersByMember, arg.WorkspaceID, arg.UserID)
+	return err
+}
+
 const getSquad = `-- name: GetSquad :one
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad WHERE id = $1
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad WHERE id = $1
 `
 
 func (q *Queries) GetSquad(ctx context.Context, id pgtype.UUID) (Squad, error) {
@@ -148,12 +173,13 @@ func (q *Queries) GetSquad(ctx context.Context, id pgtype.UUID) (Squad, error) {
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
-const getSquadAgentMemberCustomEnv = `-- name: GetSquadAgentMemberCustomEnv :one
-SELECT sm.custom_env
+const getSquadAgentMember = `-- name: GetSquadAgentMember :one
+SELECT sm.id, sm.squad_id, sm.member_type, sm.member_id, sm.role, sm.created_at, sm.custom_env, sm.custom_env_sealed
 FROM squad_member sm
 JOIN squad s ON s.id = sm.squad_id
 WHERE sm.squad_id = $1
@@ -163,25 +189,34 @@ WHERE sm.squad_id = $1
   AND s.archived_at IS NULL
 `
 
-type GetSquadAgentMemberCustomEnvParams struct {
+type GetSquadAgentMemberParams struct {
 	SquadID     pgtype.UUID `json:"squad_id"`
 	MemberID    pgtype.UUID `json:"member_id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-// Member-level env of an agent in a squad, read at task claim to layer it
-// over the agent's own custom_env. The workspace predicate rides the squad
-// row, so a squad id from another workspace can never supply env. Archived
-// squads return no row: archiving a squad retires its per-member env.
-func (q *Queries) GetSquadAgentMemberCustomEnv(ctx context.Context, arg GetSquadAgentMemberCustomEnvParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getSquadAgentMemberCustomEnv, arg.SquadID, arg.MemberID, arg.WorkspaceID)
-	var custom_env []byte
-	err := row.Scan(&custom_env)
-	return custom_env, err
+// The agent's member row in a squad, read at task claim to layer its env over
+// the agent's own. The workspace predicate rides the squad row, so a squad id
+// from another workspace can never supply env. Archived squads return no row:
+// archiving a squad retires its per-member env.
+func (q *Queries) GetSquadAgentMember(ctx context.Context, arg GetSquadAgentMemberParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, getSquadAgentMember, arg.SquadID, arg.MemberID, arg.WorkspaceID)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
+	)
+	return i, err
 }
 
 const getSquadByAssignee = `-- name: GetSquadByAssignee :one
-SELECT s.id, s.workspace_id, s.name, s.description, s.leader_id, s.creator_id, s.created_at, s.updated_at, s.archived_at, s.archived_by, s.avatar_url, s.instructions FROM squad s WHERE s.id = $1 AND s.workspace_id = $2
+SELECT s.id, s.workspace_id, s.name, s.description, s.leader_id, s.creator_id, s.created_at, s.updated_at, s.archived_at, s.archived_by, s.avatar_url, s.instructions, s.handoff_mode FROM squad s WHERE s.id = $1 AND s.workspace_id = $2
 `
 
 type GetSquadByAssigneeParams struct {
@@ -206,12 +241,13 @@ func (q *Queries) GetSquadByAssignee(ctx context.Context, arg GetSquadByAssignee
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
 const getSquadInWorkspace = `-- name: GetSquadInWorkspace :one
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad WHERE id = $1 AND workspace_id = $2
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad WHERE id = $1 AND workspace_id = $2
 `
 
 type GetSquadInWorkspaceParams struct {
@@ -235,12 +271,13 @@ func (q *Queries) GetSquadInWorkspace(ctx context.Context, arg GetSquadInWorkspa
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
 const getSquadMember = `-- name: GetSquadMember :one
-SELECT id, squad_id, member_type, member_id, role, created_at, custom_env FROM squad_member
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
 `
 
@@ -261,6 +298,7 @@ func (q *Queries) GetSquadMember(ctx context.Context, arg GetSquadMemberParams) 
 		&i.Role,
 		&i.CreatedAt,
 		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
@@ -286,7 +324,7 @@ func (q *Queries) IsSquadMember(ctx context.Context, arg IsSquadMemberParams) (b
 }
 
 const listAllSquads = `-- name: ListAllSquads :many
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad WHERE workspace_id = $1 ORDER BY created_at ASC
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad WHERE workspace_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListAllSquads(ctx context.Context, workspaceID pgtype.UUID) ([]Squad, error) {
@@ -311,10 +349,47 @@ func (q *Queries) ListAllSquads(ctx context.Context, workspaceID pgtype.UUID) ([
 			&i.ArchivedBy,
 			&i.AvatarUrl,
 			&i.Instructions,
+			&i.HandoffMode,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInvolvedSquadIDs = `-- name: ListInvolvedSquadIDs :many
+SELECT s.id
+  FROM squad s
+  JOIN agent a ON a.id = s.leader_id
+ WHERE s.workspace_id = $1
+   AND a.workspace_id = $1
+   AND a.owner_id     = $2
+`
+
+type ListInvolvedSquadIDsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+}
+
+// Squads whose issues count as the user's agents' work: squads led by an agent
+// the user owns. Must match the squad branch of issueTableInvolvedPredicate.
+func (q *Queries) ListInvolvedSquadIDs(ctx context.Context, arg ListInvolvedSquadIDsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listInvolvedSquadIDs, arg.WorkspaceID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -506,7 +581,7 @@ func (q *Queries) ListSquadMemberStatusRows(ctx context.Context, squadID pgtype.
 }
 
 const listSquadMembers = `-- name: ListSquadMembers :many
-SELECT id, squad_id, member_type, member_id, role, created_at, custom_env FROM squad_member WHERE squad_id = $1 ORDER BY created_at ASC
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member WHERE squad_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListSquadMembers(ctx context.Context, squadID pgtype.UUID) ([]SquadMember, error) {
@@ -526,6 +601,7 @@ func (q *Queries) ListSquadMembers(ctx context.Context, squadID pgtype.UUID) ([]
 			&i.Role,
 			&i.CreatedAt,
 			&i.CustomEnv,
+			&i.CustomEnvSealed,
 		); err != nil {
 			return nil, err
 		}
@@ -538,7 +614,7 @@ func (q *Queries) ListSquadMembers(ctx context.Context, squadID pgtype.UUID) ([]
 }
 
 const listSquads = `-- name: ListSquads :many
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad WHERE workspace_id = $1 AND archived_at IS NULL ORDER BY created_at ASC
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad WHERE workspace_id = $1 AND archived_at IS NULL ORDER BY created_at ASC
 `
 
 func (q *Queries) ListSquads(ctx context.Context, workspaceID pgtype.UUID) ([]Squad, error) {
@@ -563,6 +639,7 @@ func (q *Queries) ListSquads(ctx context.Context, workspaceID pgtype.UUID) ([]Sq
 			&i.ArchivedBy,
 			&i.AvatarUrl,
 			&i.Instructions,
+			&i.HandoffMode,
 		); err != nil {
 			return nil, err
 		}
@@ -575,7 +652,7 @@ func (q *Queries) ListSquads(ctx context.Context, workspaceID pgtype.UUID) ([]Sq
 }
 
 const listSquadsByMember = `-- name: ListSquadsByMember :many
-SELECT s.id, s.workspace_id, s.name, s.description, s.leader_id, s.creator_id, s.created_at, s.updated_at, s.archived_at, s.archived_by, s.avatar_url, s.instructions FROM squad s
+SELECT s.id, s.workspace_id, s.name, s.description, s.leader_id, s.creator_id, s.created_at, s.updated_at, s.archived_at, s.archived_by, s.avatar_url, s.instructions, s.handoff_mode FROM squad s
 JOIN squad_member sm ON sm.squad_id = s.id
 WHERE s.workspace_id = $1 AND sm.member_type = $2 AND sm.member_id = $3
 ORDER BY s.created_at ASC
@@ -610,6 +687,7 @@ func (q *Queries) ListSquadsByMember(ctx context.Context, arg ListSquadsByMember
 			&i.ArchivedBy,
 			&i.AvatarUrl,
 			&i.Instructions,
+			&i.HandoffMode,
 		); err != nil {
 			return nil, err
 		}
@@ -622,7 +700,7 @@ func (q *Queries) ListSquadsByMember(ctx context.Context, arg ListSquadsByMember
 }
 
 const lockSquadForAutopilotAssignment = `-- name: LockSquadForAutopilotAssignment :one
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad
 WHERE id = $1 AND workspace_id = $2
 FOR SHARE
 `
@@ -652,12 +730,13 @@ func (q *Queries) LockSquadForAutopilotAssignment(ctx context.Context, arg LockS
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
 const lockSquadForUpdate = `-- name: LockSquadForUpdate :one
-SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions FROM squad
+SELECT id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode FROM squad
 WHERE id = $1 AND workspace_id = $2
 FOR UPDATE
 `
@@ -686,6 +765,7 @@ func (q *Queries) LockSquadForUpdate(ctx context.Context, arg LockSquadForUpdate
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
@@ -756,9 +836,10 @@ UPDATE squad SET
     leader_id = COALESCE($4, leader_id),
     avatar_url = COALESCE($5, avatar_url),
     instructions = COALESCE($6, instructions),
+    handoff_mode = COALESCE($7, handoff_mode),
     updated_at = now()
 WHERE id = $1
-RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions
+RETURNING id, workspace_id, name, description, leader_id, creator_id, created_at, updated_at, archived_at, archived_by, avatar_url, instructions, handoff_mode
 `
 
 type UpdateSquadParams struct {
@@ -768,6 +849,7 @@ type UpdateSquadParams struct {
 	LeaderID     pgtype.UUID `json:"leader_id"`
 	AvatarUrl    pgtype.Text `json:"avatar_url"`
 	Instructions pgtype.Text `json:"instructions"`
+	HandoffMode  pgtype.Text `json:"handoff_mode"`
 }
 
 func (q *Queries) UpdateSquad(ctx context.Context, arg UpdateSquadParams) (Squad, error) {
@@ -778,6 +860,7 @@ func (q *Queries) UpdateSquad(ctx context.Context, arg UpdateSquadParams) (Squad
 		arg.LeaderID,
 		arg.AvatarUrl,
 		arg.Instructions,
+		arg.HandoffMode,
 	)
 	var i Squad
 	err := row.Scan(
@@ -793,33 +876,39 @@ func (q *Queries) UpdateSquad(ctx context.Context, arg UpdateSquadParams) (Squad
 		&i.ArchivedBy,
 		&i.AvatarUrl,
 		&i.Instructions,
+		&i.HandoffMode,
 	)
 	return i, err
 }
 
 const updateSquadMemberCustomEnv = `-- name: UpdateSquadMemberCustomEnv :one
-UPDATE squad_member SET custom_env = $4
+UPDATE squad_member
+SET custom_env = $4, custom_env_sealed = $5::bytea
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
-RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
 `
 
 type UpdateSquadMemberCustomEnvParams struct {
-	SquadID    pgtype.UUID `json:"squad_id"`
-	MemberType string      `json:"member_type"`
-	MemberID   pgtype.UUID `json:"member_id"`
-	CustomEnv  []byte      `json:"custom_env"`
+	SquadID         pgtype.UUID `json:"squad_id"`
+	MemberType      string      `json:"member_type"`
+	MemberID        pgtype.UUID `json:"member_id"`
+	CustomEnv       []byte      `json:"custom_env"`
+	CustomEnvSealed []byte      `json:"custom_env_sealed"`
 }
 
-// Replaces a squad member's custom_env map wholesale. Only the dedicated
-// member env endpoint writes this column (PUT /api/squads/{id}/members/{memberId}/env);
-// AddSquadMember and the role update never touch it, so every env mutation
-// flows through one audited path.
+// Replaces a squad member's custom_env map wholesale. custom_env_sealed is the
+// codec's sealed sibling (agentsecret): non-NULL makes it authoritative and
+// custom_env then holds '{}'. Only the dedicated member env endpoint writes
+// these columns (PUT /api/squads/{id}/members/{memberId}/env); AddSquadMember
+// and the role update never touch them, so every env mutation flows through
+// one audited path.
 func (q *Queries) UpdateSquadMemberCustomEnv(ctx context.Context, arg UpdateSquadMemberCustomEnvParams) (SquadMember, error) {
 	row := q.db.QueryRow(ctx, updateSquadMemberCustomEnv,
 		arg.SquadID,
 		arg.MemberType,
 		arg.MemberID,
 		arg.CustomEnv,
+		arg.CustomEnvSealed,
 	)
 	var i SquadMember
 	err := row.Scan(
@@ -830,6 +919,7 @@ func (q *Queries) UpdateSquadMemberCustomEnv(ctx context.Context, arg UpdateSqua
 		&i.Role,
 		&i.CreatedAt,
 		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
@@ -837,7 +927,7 @@ func (q *Queries) UpdateSquadMemberCustomEnv(ctx context.Context, arg UpdateSqua
 const updateSquadMemberRole = `-- name: UpdateSquadMemberRole :one
 UPDATE squad_member SET role = $4
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
-RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
 `
 
 type UpdateSquadMemberRoleParams struct {
@@ -863,6 +953,7 @@ func (q *Queries) UpdateSquadMemberRole(ctx context.Context, arg UpdateSquadMemb
 		&i.Role,
 		&i.CreatedAt,
 		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }

@@ -65,7 +65,7 @@ func (fx squadDelegationFixture) postAsAgent(t *testing.T, agentID, taskID, cont
 	req.Header.Set("X-Agent-ID", agentID)
 	req.Header.Set("X-Task-ID", taskID)
 	var resp CommentResponse
-	postCommentForTest(t, req, &resp)
+	postSquadDelegationComment(t, req, &resp)
 	return resp
 }
 
@@ -77,11 +77,11 @@ func (fx squadDelegationFixture) postAsMember(t *testing.T, content, parentID st
 	}
 	req := withURLParam(newRequest(http.MethodPost, "/api/issues/"+fx.IssueID+"/comments", body), "id", fx.IssueID)
 	var resp CommentResponse
-	postCommentForTest(t, req, &resp)
+	postSquadDelegationComment(t, req, &resp)
 	return resp
 }
 
-func postCommentForTest(t *testing.T, req *http.Request, out *CommentResponse) {
+func postSquadDelegationComment(t *testing.T, req *http.Request, out *CommentResponse) {
 	t.Helper()
 	w := httptest.NewRecorder()
 	testHandler.CreateComment(w, req)
@@ -107,7 +107,7 @@ func (fx squadDelegationFixture) queuedTaskRole(t *testing.T, agentID string) (i
 	return isLeader, squadID
 }
 
-func agentMention(agentID, text string) string {
+func squadDelegationMention(agentID, text string) string {
 	return "[@Target](mention://agent/" + agentID + ") " + text
 }
 
@@ -131,14 +131,6 @@ func TestCreateComment_LeaderDelegationStampsSquadMemberTask(t *testing.T) {
 			arrange: func(t *testing.T, fx squadDelegationFixture) (string, string, string) {
 				taskID := fx.seedRun(t, fx.LeaderID, testutil.Cols{"is_leader_task": true, "squad_id": fx.SquadID})
 				return fx.LeaderID, taskID, fx.WorkerID
-			},
-			wantSquad: true,
-		},
-		{
-			name: "leader run mentions itself as a worker",
-			arrange: func(t *testing.T, fx squadDelegationFixture) (string, string, string) {
-				taskID := fx.seedRun(t, fx.LeaderID, testutil.Cols{"is_leader_task": true, "squad_id": fx.SquadID})
-				return fx.LeaderID, taskID, fx.LeaderID
 			},
 			wantSquad: true,
 		},
@@ -173,7 +165,7 @@ func TestCreateComment_LeaderDelegationStampsSquadMemberTask(t *testing.T) {
 			fx := newSquadDelegationFixture(t)
 			authorID, taskID, mentionedID := tc.arrange(t, fx)
 
-			fx.postAsAgent(t, authorID, taskID, agentMention(mentionedID, "please take this"), "")
+			fx.postAsAgent(t, authorID, taskID, squadDelegationMention(mentionedID, "please take this"), "")
 
 			isLeader, squadID := fx.queuedTaskRole(t, mentionedID)
 			if isLeader != tc.wantLeader {
@@ -189,6 +181,23 @@ func TestCreateComment_LeaderDelegationStampsSquadMemberTask(t *testing.T) {
 	}
 }
 
+// TestCreateComment_LeaderSelfMentionDelegatesNothing pins the boundary the
+// stamping does not cross: a same-issue self-mention is suppressed outright,
+// and the leader is never its own delegate.
+func TestCreateComment_LeaderSelfMentionDelegatesNothing(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	fx := newSquadDelegationFixture(t)
+	taskID := fx.seedRun(t, fx.LeaderID, testutil.Cols{"is_leader_task": true, "squad_id": fx.SquadID})
+
+	fx.postAsAgent(t, fx.LeaderID, taskID, squadDelegationMention(fx.LeaderID, "I will take this myself"), "")
+
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, fx.IssueID, fx.LeaderID); n != 0 {
+		t.Fatalf("a same-issue self-mention queued %d tasks for the leader, want none", n)
+	}
+}
+
 // TestCreateComment_MemberMentionOfSquadMemberStaysPlain is the boundary the
 // stamping does not cross: a human naming a member directly is an ordinary
 // direct-agent mention, not a squad delegation, whoever they address.
@@ -198,7 +207,7 @@ func TestCreateComment_MemberMentionOfSquadMemberStaysPlain(t *testing.T) {
 	}
 	fx := newSquadDelegationFixture(t)
 
-	fx.postAsMember(t, agentMention(fx.WorkerID, "can you look at this"), "")
+	fx.postAsMember(t, squadDelegationMention(fx.WorkerID, "can you look at this"), "")
 
 	isLeader, squadID := fx.queuedTaskRole(t, fx.WorkerID)
 	if isLeader {
@@ -274,5 +283,46 @@ func TestCreateComment_ReplyToSquadMemberCommentContinuesMemberRole(t *testing.T
 				t.Errorf("direct-agent continuation stamped squad_id = %s, want NULL", *squadID)
 			}
 		})
+	}
+}
+
+// TestConversationContinuationKeepsSquadMemberRole pins the other reader of a
+// task's squad_id: a worker task that owns a human-rooted thread (its comment
+// was coalesced into the run or delivered as a supplement) must continue as a
+// squad member, never be promoted to the leader role by its squad_id alone.
+func TestConversationContinuationKeepsSquadMemberRole(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	fx := newSquadDelegationFixture(t)
+
+	rootID := dbfx.Comment(t, fx.IssueID, "please look into this")
+	dbfx.Task(t, fx.WorkerID, testutil.Cols{
+		"runtime_id": handlerTestRuntimeID(t), "issue_id": fx.IssueID, "status": "completed",
+		"trigger_comment_id": rootID, "is_leader_task": false, "squad_id": fx.SquadID,
+	})
+	issue, err := testHandler.Queries.GetIssue(ctx, parseUUID(fx.IssueID))
+	if err != nil {
+		t.Fatalf("load issue: %v", err)
+	}
+	root, err := testHandler.Queries.GetComment(ctx, parseUUID(rootID))
+	if err != nil {
+		t.Fatalf("load root comment: %v", err)
+	}
+
+	triggers, owned := testHandler.routeConversationOwnersForRoot(ctx, issue, root, testUserID, commentTriggerComputeOptions{})
+	if !owned || len(triggers) != 1 {
+		t.Fatalf("owned=%t triggers=%d, want the worker as the single root owner", owned, len(triggers))
+	}
+	got := triggers[0]
+	if uuidToString(got.Agent.ID) != fx.WorkerID {
+		t.Fatalf("continued agent = %s, want the worker %s", uuidToString(got.Agent.ID), fx.WorkerID)
+	}
+	if got.Squad != nil {
+		t.Fatalf("a worker's squad_id must not continue as the leader role, got squad %s", uuidToString(got.Squad.ID))
+	}
+	if !got.MemberSquadID.Valid || uuidToString(got.MemberSquadID) != fx.SquadID {
+		t.Fatalf("worker continuation squad = %v, want its member squad %s", got.MemberSquadID, fx.SquadID)
 	}
 }

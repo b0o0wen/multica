@@ -94,9 +94,10 @@ func claimSquadMemberEnvForTest(t *testing.T, runtimeID string) (taskID string, 
 	t.Helper()
 
 	w := httptest.NewRecorder()
-	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
-		testWorkspaceID, "squad-member-env-claim")
-	req = withURLParam(req, "runtimeId", runtimeID)
+	req := withURLParam(
+		newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil),
+		"runtimeId", runtimeID,
+	)
 	testHandler.ClaimTaskByRuntime(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("ClaimTaskByRuntime: expected 200, got %d: %s", w.Code, w.Body.String())

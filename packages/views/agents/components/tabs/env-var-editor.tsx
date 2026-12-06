@@ -12,8 +12,10 @@ import {
   Save,
   Trash2,
   WrapText,
-} from "lucide-react";
+} from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
+import { IconButton } from "@multica/ui/components/common/icon-button";
+import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { toast } from "sonner";
@@ -104,10 +106,11 @@ export function EnvVarEditor({
   const { t } = useT("agents");
 
   // revealed === null means "haven't fetched yet"; revealed === [] is
-  // a legitimate empty map after a successful reveal. We do NOT pre-populate
-  // from the resource here because it carries no values — only `reveal`
-  // returns them, and it writes an audit row per call so we never fetch
-  // implicitly on mount.
+  // a legitimate empty map after a successful reveal. We do NOT
+  // pre-populate from `agent` here because the agent resource shape
+  // no longer carries values — only the dedicated `/env` endpoint
+  // does, and that endpoint writes an audit row per call so we never
+  // fetch implicitly on mount.
   const [revealed, setRevealed] = useState<EnvEntry[] | null>(null);
   const [originalMap, setOriginalMap] = useState<Record<string, string>>({});
   const [revealing, setRevealing] = useState(false);
@@ -123,14 +126,15 @@ export function EnvVarEditor({
   const [bulkText, setBulkText] = useState("");
   const [bulkError, setBulkError] = useState<EnvParseError | null>(null);
 
+
   const currentEnvMap = revealed ? entriesToEnvMap(revealed) : originalMap;
   const dirty =
     revealed !== null &&
     JSON.stringify(currentEnvMap) !== JSON.stringify(originalMap);
 
   // Bulk text that does not parse never reaches `revealed`, so `dirty` alone
-  // would report a clean editor while the textarea still holds the user's
-  // work — and the owner's discard guard would let a close drop it silently.
+  // would report a clean tab while the textarea still holds the user's work —
+  // and the parent's discard guard would let a tab switch drop it silently.
   const hasUnsavedWork = dirty || (bulkEditing && bulkError !== null);
 
   useEffect(() => {
@@ -236,9 +240,13 @@ export function EnvVarEditor({
       toast.error(
         formatted.reason === "duplicate"
           ? t(($) => $.tab_body.env.duplicate_keys_toast)
-          : t(($) => $.tab_body.env.bulk_unsupported_toast, {
-              key: formatted.key,
-            }),
+          : formatted.reason === "invalid_key"
+            ? t(($) => $.tab_body.env.bulk_invalid_key_toast, {
+                key: formatted.key,
+              })
+            : t(($) => $.tab_body.env.bulk_unsupported_toast, {
+                key: formatted.key,
+              }),
       );
       return;
     }
@@ -324,8 +332,8 @@ export function EnvVarEditor({
   };
 
   // Pre-reveal state: show count + Reveal button. We never auto-fetch
-  // on mount so a user just navigating around doesn't trigger an audit-log
-  // entry; the reveal must be intentional.
+  // on mount so a member just navigating between tabs doesn't trigger
+  // an audit-log entry; the reveal must be intentional.
   if (revealed === null) {
     return (
       <div className="space-y-4">
@@ -460,32 +468,40 @@ export function EnvVarEditor({
                   placeholder={t(($) => $.tab_body.env.value_placeholder)}
                   className="pr-8 font-mono text-caption"
                 />
-                <button
-                  type="button"
-                  onClick={() => toggleEnvVisibility(index)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  aria-label={
+                <TooltipHint
+                  label={
                     entry.visible
                       ? t(($) => $.tab_body.env.hide_value_aria)
                       : t(($) => $.tab_body.env.show_value_aria)
                   }
                 >
-                  {entry.visible ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleEnvVisibility(index)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={
+                      entry.visible
+                        ? t(($) => $.tab_body.env.hide_value_aria)
+                        : t(($) => $.tab_body.env.show_value_aria)
+                    }
+                  >
+                    {entry.visible ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </TooltipHint>
               </div>
-              <Button
+              <IconButton
                 variant="ghost"
                 size="icon-sm"
                 onClick={() => removeEnvEntry(index)}
                 className="text-muted-foreground hover:text-destructive"
-                aria-label={t(($) => $.tab_body.env.remove_aria)}
+                label={t(($) => $.tab_body.env.remove_aria)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              </IconButton>
             </div>
           ))}
         </div>

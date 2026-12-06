@@ -46,8 +46,8 @@ type UpdateSquadMemberEnvRequest struct {
 // endpoints. Member-level env is injected into the agent's process, so it is
 // agent env management and nothing less:
 //
-//  1. The actor must resolve to a human member. Agent actors are rejected
-//     first, exactly as in authorizeAgentEnv (MUL-2600).
+//  1. The actor must resolve to a human member. Agent actors and machine
+//     credentials are rejected first, exactly as in authorizeAgentEnv.
 //  2. The member must be able to manage the squad (canManageSquad).
 //  3. The member must be able to manage the underlying agent's env
 //     (canManageAgentEnv): its owner, or a workspace owner/admin.
@@ -70,7 +70,7 @@ func (h *Handler) authorizeSquadMemberEnv(w http.ResponseWriter, r *http.Request
 
 	// resolveActor returns "agent" only for a server-validated task token or
 	// an X-Agent-ID / X-Task-ID pair whose task belongs to that agent.
-	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actorType == "agent" {
+	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actsAsAgent(r, actorType) {
 		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
 		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
 	}
@@ -79,7 +79,7 @@ func (h *Handler) authorizeSquadMemberEnv(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
 	}
-	if !canManageSquad(member, squad) {
+	if !h.canManageSquad(r, member, squad) {
 		writeError(w, http.StatusForbidden, "insufficient permissions")
 		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
 	}
@@ -122,7 +122,11 @@ func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	customEnv := unmarshalSquadMemberEnv(squadMember)
+	customEnv, err := h.squadMemberCustomEnv(squadMember, squad.WorkspaceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
 
 	revealedKeys := sortedKeys(customEnv)
 	details, _ := json.Marshal(map[string]any{
@@ -157,9 +161,11 @@ func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 
 // UpdateSquadMemberEnv replaces a member's env wholesale. The **** sentinel
 // and the audit diff come from mergeAgentEnv, so this endpoint preserves
-// masked values exactly like PUT /api/agents/{id}/env. Persist and audit
-// share one transaction: an audit outage rolls the write back, and a failed
-// write leaves no audit row claiming a change that never happened.
+// masked values exactly like PUT /api/agents/{id}/env, and the map is stored
+// through the same sealing codec: sealed at rest whenever the workspace's
+// data keys are configured. Persist and audit share one transaction: an audit
+// outage rolls the write back, and a failed write leaves no audit row
+// claiming a change that never happened.
 func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 	squad, squadMember, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
 	if !ok {
@@ -175,11 +181,26 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		req.CustomEnv = map[string]string{}
 	}
 
-	merged, audit := mergeAgentEnv(unmarshalSquadMemberEnv(squadMember), req.CustomEnv)
+	existing, err := h.squadMemberCustomEnv(squadMember, squad.WorkspaceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read env")
+		return
+	}
+	merged, audit := mergeAgentEnv(existing, req.CustomEnv)
+	// The member's env reaches the same process as the agent's own, so a
+	// runtime that refuses agent env overrides refuses these too.
+	if len(merged) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{customEnv: len(merged)}) {
+		return
+	}
 
 	envBytes, err := json.Marshal(merged)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode env")
+		return
+	}
+	envBytes, envSealed, err := h.sealSquadMemberCustomEnv(squad.WorkspaceID, envBytes)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt env")
 		return
 	}
 
@@ -194,10 +215,11 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 	qtx := h.Queries.WithTx(tx)
 
 	if _, err := qtx.UpdateSquadMemberCustomEnv(r.Context(), db.UpdateSquadMemberCustomEnvParams{
-		SquadID:    squad.ID,
-		MemberType: "agent",
-		MemberID:   agent.ID,
-		CustomEnv:  envBytes,
+		SquadID:         squad.ID,
+		MemberType:      "agent",
+		MemberID:        agent.ID,
+		CustomEnv:       envBytes,
+		CustomEnvSealed: envSealed,
 	}); err != nil {
 		slog.Warn("update squad member custom_env failed",
 			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
@@ -258,15 +280,17 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 //
 // The lookup is keyed on (squad, agent, the agent's own workspace) and returns
 // no row unless the agent is an agent member of a live squad in that
-// workspace, so the caller only has to name the squad. Best-effort: a failed
-// read keeps the agent's base env rather than failing the claim, matching the
-// runtime MCP overlay above it. Read on every claim, so an edit lands on the
-// agent's next task with nothing to restart.
-func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, agent db.Agent, taskAgent *TaskAgentData) {
+// workspace, so the caller only has to name the squad. A lookup that fails
+// keeps the agent's base env rather than failing the claim, matching the
+// runtime MCP overlay above it; a sealed member value that cannot be opened is
+// returned, because launching without its credentials would run a
+// misconfigured agent (see failSecretUnavailable). Read on every claim, so an
+// edit lands on the agent's next task with nothing to restart.
+func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, agent db.Agent, taskAgent *TaskAgentData) error {
 	if taskAgent == nil || !squadID.Valid {
-		return
+		return nil
 	}
-	raw, err := h.Queries.GetSquadAgentMemberCustomEnv(ctx, db.GetSquadAgentMemberCustomEnvParams{
+	member, err := h.Queries.GetSquadAgentMember(ctx, db.GetSquadAgentMemberParams{
 		SquadID:     squadID,
 		MemberID:    agent.ID,
 		WorkspaceID: agent.WorkspaceID,
@@ -276,16 +300,14 @@ func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, 
 			slog.Warn("daemon claim: load squad member env failed; using agent custom_env",
 				"squad_id", uuidToString(squadID), "agent_id", uuidToString(agent.ID), "error", err)
 		}
-		return
+		return nil
 	}
-	memberEnv, err := decodeEnvMap(raw)
+	memberEnv, err := h.squadMemberCustomEnv(member, agent.WorkspaceID)
 	if err != nil {
-		slog.Warn("failed to unmarshal squad member custom_env",
-			"squad_id", uuidToString(squadID), "agent_id", uuidToString(agent.ID), "error", err)
-		return
+		return err
 	}
 	if len(memberEnv) == 0 {
-		return
+		return nil
 	}
 	merged := make(map[string]string, len(taskAgent.CustomEnv)+len(memberEnv))
 	for k, v := range taskAgent.CustomEnv {
@@ -295,6 +317,7 @@ func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, 
 		merged[k] = v
 	}
 	taskAgent.CustomEnv = merged
+	return nil
 }
 
 // squadScopeForClaim names the squad an issue-bound task belongs to when the
@@ -324,31 +347,4 @@ func (h *Handler) squadScopeForClaim(ctx context.Context, issue db.Issue) pgtype
 		return pgtype.UUID{}
 	}
 	return origin.SquadID
-}
-
-// unmarshalSquadMemberEnv decodes a member's stored custom_env into a map,
-// returning an empty (never nil) map so callers can iterate safely.
-func unmarshalSquadMemberEnv(m db.SquadMember) map[string]string {
-	out, err := decodeEnvMap(m.CustomEnv)
-	if err != nil {
-		slog.Warn("failed to unmarshal squad member custom_env", "squad_member_id", uuidToString(m.ID), "error", err)
-		return map[string]string{}
-	}
-	return out
-}
-
-// decodeEnvMap decodes a stored env JSON object. The returned map is never
-// nil, including for a JSON null.
-func decodeEnvMap(raw []byte) (map[string]string, error) {
-	out := map[string]string{}
-	if len(raw) == 0 {
-		return out, nil
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = map[string]string{}
-	}
-	return out, nil
 }

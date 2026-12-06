@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -181,6 +182,69 @@ func TestSquadMemberEnv_RevealUpdateAndMasking(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "keep-value") || strings.Contains(w.Body.String(), "fresh") {
 		t.Fatalf("member list leaked an env value: %s", w.Body.String())
+	}
+}
+
+// TestSquadMemberEnv_SealedAtRest pins the storage contract the member env
+// shares with agent.custom_env: with a data key loaded, the row holds only the
+// inert placeholder plus ciphertext, authorised humans still read plaintext,
+// the member list still reports only a count, and a process without the key
+// cannot read the value at all.
+func TestSquadMemberEnv_SealedAtRest(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	codec := enableAgentSecretsForTest(t, 0x11)
+	fx := newSquadEnvFixture(t, "squad env sealed", testUserID, nil)
+	const secret = "member-secret-value-0001"
+
+	w := httptest.NewRecorder()
+	testHandler.UpdateSquadMemberEnv(w, squadEnvReq("", http.MethodPut, fx, fx.WorkerID, map[string]any{
+		"custom_env": map[string]string{"API_KEY": secret},
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("UpdateSquadMemberEnv: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var plain, sealed []byte
+	dbfx.QueryRow(t, `SELECT custom_env, custom_env_sealed FROM squad_member WHERE id = $1`, fx.WorkerRowID).Scan(&plain, &sealed)
+	if string(plain) != "{}" {
+		t.Fatalf("plaintext column = %s; want the '{}' placeholder", plain)
+	}
+	if sealed == nil {
+		t.Fatal("sealed column is empty")
+	}
+	assertNoPlaintext(t, "sealed column", sealed, secret)
+	var opened map[string]string
+	if err := json.Unmarshal(openStored(t, codec, agentsecret.FieldSquadMemberCustomEnv, sealed), &opened); err != nil {
+		t.Fatalf("decode opened env: %v", err)
+	}
+	if opened["API_KEY"] != secret {
+		t.Fatalf("opened env = %v, want the %q the caller saved", opened, secret)
+	}
+
+	// An authorised human still reads the real value, and the member list
+	// still carries only the count.
+	w = httptest.NewRecorder()
+	testHandler.GetSquadMemberEnv(w, squadEnvReq("", http.MethodGet, fx, fx.WorkerID, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("GetSquadMemberEnv: expected 200 with plaintext, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	testHandler.ListSquadMembers(w, squadScopeReq("", http.MethodGet, "/api/squads/members", nil, map[string]string{"id": fx.SquadID}))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), `"custom_env_key_count":1`) {
+		t.Fatalf("ListSquadMembers must carry the count and no value, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Without the key the value is unreadable: the endpoint fails rather
+	// than serving the placeholder as an empty map.
+	prev := testHandler.AgentSecrets
+	testHandler.AgentSecrets = nil
+	t.Cleanup(func() { testHandler.AgentSecrets = prev })
+	w = httptest.NewRecorder()
+	testHandler.GetSquadMemberEnv(w, squadEnvReq("", http.MethodGet, fx, fx.WorkerID, nil))
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("GetSquadMemberEnv without a key: expected 500 and no value, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

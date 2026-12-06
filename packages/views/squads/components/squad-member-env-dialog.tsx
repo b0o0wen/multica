@@ -103,15 +103,15 @@ export function SquadMemberEnvDialog({
         <AlertDialog open onOpenChange={(open) => { if (!open) setConfirmDiscard(false); }}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>{t(($) => $.discard_changes_dialog.title)}</AlertDialogTitle>
+              <AlertDialogTitle>{t(($) => $.member_env_dialog.discard_title)}</AlertDialogTitle>
               <AlertDialogDescription>
                 {t(($) => $.member_env_dialog.discard_description)}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t(($) => $.discard_changes_dialog.keep_editing)}</AlertDialogCancel>
+              <AlertDialogCancel>{t(($) => $.member_env_dialog.keep_editing)}</AlertDialogCancel>
               <AlertDialogAction variant="destructive" onClick={onClose}>
-                {t(($) => $.discard_changes_dialog.discard_button)}
+                {t(($) => $.member_env_dialog.discard)}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
