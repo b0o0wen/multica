@@ -2052,6 +2052,19 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
 -- index allows only one queued/dispatched task per (issue, agent)) and therefore
 -- silently dropped the mismatched-originator comment.
 --
+-- Squad role on merge: the queued run keeps the role it already has, and a run
+-- with no squad role yet takes the one the new comment routes to. A comment
+-- routing to a leader turn continues a same-squad leader turn and makes an
+-- unclaimed generic turn or a same-squad member turn the leader turn
+-- (leadership reached that member before the run started). A comment routing
+-- to a squad-member turn folds into a member turn of that squad or any leader
+-- turn, and gives a generic turn its member role. A member turn keeps its
+-- member role under any later comment, including a plain human @mention: that
+-- run was already going to execute as the squad's member (its env follows the
+-- role), so the folded comment does not demote it. Nothing overwrites a
+-- member obligation of another squad or a different squad's leader context;
+-- when only those match, no row is returned and the caller defers.
+--
 -- Returns pgx.ErrNoRows when no queued task exists (it was claimed/started
 -- between the dedup check and this call, or the only task is already
 -- dispatched/running). The caller must NOT blindly enqueue a fresh task in that
@@ -2065,7 +2078,11 @@ SET coalesced_comment_ids = (
     ),
     is_leader_task = CASE WHEN sqlc.narg('new_leader_squad_id')::uuid IS NOT NULL
         THEN TRUE ELSE is_leader_task END,
-    squad_id = COALESCE(sqlc.narg('new_leader_squad_id')::uuid, squad_id),
+    squad_id = CASE
+        WHEN sqlc.narg('new_leader_squad_id')::uuid IS NOT NULL THEN sqlc.narg('new_leader_squad_id')::uuid
+        WHEN sqlc.narg('new_member_squad_id')::uuid IS NOT NULL AND squad_id IS NULL THEN sqlc.narg('new_member_squad_id')::uuid
+        ELSE squad_id
+    END,
     trigger_comment_id = @new_trigger_comment_id::uuid,
     trigger_summary = COALESCE(sqlc.narg('new_trigger_summary'), trigger_summary),
     -- Re-attribution is ATOMIC (MUL-4302): folding a newly-arrived comment moves the
@@ -2088,12 +2105,20 @@ WHERE id = (
     SELECT t.id FROM agent_task_queue t
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id
       AND t.agent_id = @agent_id
-      -- An unclaimed generic turn can become a leader turn. Never overwrite
-      -- a worker obligation or a different squad's leader context.
+      -- Squad role on merge, as described above the query: a run with no
+      -- squad role yet takes the new comment's; otherwise only a role the
+      -- new comment may continue or upgrade it to matches.
       AND (
-          sqlc.narg('new_leader_squad_id')::uuid IS NULL
-          OR (t.is_leader_task AND t.squad_id = sqlc.narg('new_leader_squad_id')::uuid)
-          OR (NOT t.is_leader_task AND t.squad_id IS NULL)
+          (sqlc.narg('new_leader_squad_id')::uuid IS NOT NULL AND (
+              (t.is_leader_task AND t.squad_id = sqlc.narg('new_leader_squad_id')::uuid)
+              OR (NOT t.is_leader_task AND (
+                  t.squad_id IS NULL
+                  OR t.squad_id = sqlc.narg('new_leader_squad_id')::uuid))))
+          OR (sqlc.narg('new_leader_squad_id')::uuid IS NULL AND (
+              sqlc.narg('new_member_squad_id')::uuid IS NULL
+              OR t.is_leader_task
+              OR t.squad_id IS NULL
+              OR t.squad_id = sqlc.narg('new_member_squad_id')::uuid))
       )
       AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(@new_trigger_comment_id::uuid)
       AND (

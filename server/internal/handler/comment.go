@@ -2531,6 +2531,13 @@ func commentMergeTerminalOutcome(result commentMergeResult) (status DispatchStat
 // refreshed — so a different member's comment safely folds into a task another
 // member created, the coalescing run carrying the latest instruction's
 // originator and matching connected-app overlay.
+//
+// The queued run's squad role is not part of that re-stamp: it keeps the role
+// it was enqueued with, and only a run with no squad role yet adopts the one
+// this trigger routes to. So a member turn stays a member turn under a later
+// plain @mention (the run keeps that squad's member env), and a leader turn
+// stays a leader turn under a member-role reply. Which combinations may merge
+// at all is the query's predicate; see MergeCommentIntoPendingTask.
 func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issue, trigger commentAgentTrigger, newTriggerCommentID pgtype.UUID, headSha pgtype.Text) commentMergeResult {
 	// Re-attribute the coalescing run to the new comment's human atomically: the
 	// whole attribution snapshot moves, not just the person columns (MUL-4302). An
@@ -2571,6 +2578,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 	}
 	row, err := h.Queries.MergeCommentIntoPendingTask(ctx, db.MergeCommentIntoPendingTaskParams{
 		NewLeaderSquadID:        leaderSquadID,
+		NewMemberSquadID:        trigger.MemberSquadID,
 		IssueID:                 issue.ID,
 		AgentID:                 trigger.Agent.ID,
 		NewTriggerCommentID:     newTriggerCommentID,
