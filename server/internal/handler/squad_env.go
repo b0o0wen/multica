@@ -74,6 +74,14 @@ func (h *Handler) authorizeSquadMemberEnv(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
 		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
 	}
+	// Same admission as the agent env endpoint: owner, admin or member. A
+	// guest may appear as an agent's owner, and canManageAgentEnv would let
+	// that ownership through, but guests do not manage agents — the UI's
+	// canEditAgent refuses them too.
+	if !roleAllowed(member.Role, "owner", "admin", "member") {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
 
 	squad, _, ok := h.loadSquadInWorkspace(w, r)
 	if !ok {
@@ -332,6 +340,13 @@ func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, 
 //
 // Returns an invalid UUID when neither applies. Membership is not checked
 // here; applySquadMemberEnv finds no row for a non-member and does nothing.
+//
+// The origin rule keys on where the work came from, not on who holds the
+// issue now. A child issue the squad's leader created stays the squad's work
+// after a human moves it to another assignee, so a member of that squad still
+// runs on it with the member env; an agent from outside the squad is not a
+// member and gets nothing. An issue that never came from the squad is only
+// squad work while it is assigned to it.
 func (h *Handler) squadScopeForClaim(ctx context.Context, issue db.Issue) pgtype.UUID {
 	if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" && issue.AssigneeID.Valid {
 		return issue.AssigneeID

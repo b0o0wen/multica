@@ -183,6 +183,20 @@ func TestClaim_SquadMemberEnv(t *testing.T) {
 			want: overlay("SQUAD_ONLY", "s2"),
 		},
 		{
+			// Where the work came from does not change with the assignee: the
+			// leader-created issue is still the squad's after a human moves it
+			// to another agent, so a member of that squad keeps its member env.
+			name: "leader-created issue reassigned to another agent keeps supplying a member",
+			arrange: func(t *testing.T, fx squadMemberEnvClaimFixture) []testutil.Cols {
+				squadID, leaderID := fx.addSquadLedByAnother(t, "reassigned origin squad", `{"SQUAD_ONLY":"s2","SHARED":"member"}`)
+				fx.markIssueCreatedByRun(t, leaderID, testutil.Cols{"is_leader_task": true, "squad_id": squadID})
+				otherID := dbfx.Agent(t, "reassigned holder", fx.RuntimeID)
+				dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $1 WHERE id = $2`, otherID, fx.IssueID)
+				return nil
+			},
+			want: overlay("SQUAD_ONLY", "s2"),
+		},
+		{
 			name: "child issue created by a run that was not a squad leader stays unscoped",
 			arrange: func(t *testing.T, fx squadMemberEnvClaimFixture) []testutil.Cols {
 				squadID, leaderID := fx.addSquadLedByAnother(t, "nonleader origin squad", `{"SQUAD_ONLY":"s2"}`)
@@ -260,7 +274,8 @@ func TestClaim_SquadMemberEnv(t *testing.T) {
 
 // TestClaim_QuickCreateWithSquadLayersMemberEnv covers the one squad path that
 // never stamps task.squad_id: quick-create routes its squad through the task
-// context instead.
+// context instead. Member env follows membership there, whoever leads the
+// squad at claim time.
 func TestClaim_QuickCreateWithSquadLayersMemberEnv(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -275,6 +290,17 @@ func TestClaim_QuickCreateWithSquadLayersMemberEnv(t *testing.T) {
 			name: "squad picked in the modal",
 			arrange: func(t *testing.T, fx squadMemberEnvClaimFixture) string {
 				return fx.addSquad(t, "quick-create squad", `{"SQUAD_ONLY":"s1","SHARED":"member"}`)
+			},
+			want: map[string]string{"SHARED": "member", "AGENT_ONLY": "a", "SQUAD_ONLY": "s1"},
+		},
+		{
+			// Quick-create is enqueued on the leader the handler resolved at
+			// submit time. When leadership moved to another agent before the
+			// claim, the claiming agent is still a member of the squad.
+			name: "member who is not the leader",
+			arrange: func(t *testing.T, fx squadMemberEnvClaimFixture) string {
+				squadID, _ := fx.addSquadLedByAnother(t, "quick-create member squad", `{"SQUAD_ONLY":"s1","SHARED":"member"}`)
+				return squadID
 			},
 			want: map[string]string{"SHARED": "member", "AGENT_ONLY": "a", "SQUAD_ONLY": "s1"},
 		},

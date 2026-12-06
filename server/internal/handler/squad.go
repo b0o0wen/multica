@@ -91,8 +91,10 @@ func (h *Handler) squadToResponse(s db.Squad) SquadResponse {
 
 // squadMemberToResponse builds a member row for the squad's workspace. The
 // member's env contributes a key count only: the decoded map never reaches
-// the response, and a value that cannot be opened counts as none here (the
-// read failure is logged by the codec helper).
+// the response. The count opens each row's stored value, so with data keys
+// configured but unavailable it reads as none, exactly as AgentResponse does
+// for an agent; the codec helper logs the failure, and the reveal endpoint
+// reports it instead of serving an empty map.
 func (h *Handler) squadMemberToResponse(workspaceID pgtype.UUID, m db.SquadMember) SquadMemberResponse {
 	envKeyCount := 0
 	if customEnv, err := h.squadMemberCustomEnv(m, workspaceID); err == nil {

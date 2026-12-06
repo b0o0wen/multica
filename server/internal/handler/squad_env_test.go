@@ -270,6 +270,10 @@ func TestSquadMemberEnv_PermissionMatrix(t *testing.T) {
 
 	adminID := createPermissionTestMember(t, "squad-env-admin@multica.test")
 	dbfx.Exec(t, `UPDATE member SET role = 'admin' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, adminID)
+	// A guest can appear as an agent's owner; ownership alone must not open
+	// the endpoint (the agent env endpoint admits owner/admin/member only).
+	guestID := createPermissionTestMember(t, "squad-env-guest@multica.test")
+	dbfx.Exec(t, `UPDATE member SET role = 'guest' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, guestID)
 	creatorID := createPermissionTestMember(t, "squad-env-creator@multica.test")
 	agentOwnerID := createPermissionTestMember(t, "squad-env-agent-owner@multica.test")
 	strangerID := createPermissionTestMember(t, "squad-env-stranger@multica.test")
@@ -284,6 +288,7 @@ func TestSquadMemberEnv_PermissionMatrix(t *testing.T) {
 		{name: "workspace owner", actor: "", creator: testUserID, agentOwner: agentOwnerID, want: http.StatusOK},
 		{name: "workspace admin", actor: adminID, creator: testUserID, agentOwner: agentOwnerID, want: http.StatusOK},
 		{name: "squad creator who owns the agent", actor: creatorID, creator: creatorID, agentOwner: creatorID, want: http.StatusOK},
+		{name: "guest who owns the agent and created the squad", actor: guestID, creator: guestID, agentOwner: guestID, want: http.StatusForbidden},
 		{name: "squad creator who does not own the agent", actor: creatorID, creator: creatorID, agentOwner: testUserID, want: http.StatusForbidden},
 		{name: "agent owner who does not manage the squad", actor: agentOwnerID, creator: testUserID, agentOwner: agentOwnerID, want: http.StatusForbidden},
 		{name: "unrelated member", actor: strangerID, creator: creatorID, agentOwner: agentOwnerID, want: http.StatusForbidden},
