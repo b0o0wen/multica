@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
+import { canEditAgent } from "@multica/core/permissions";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
@@ -15,7 +16,7 @@ import { useNavigation } from "../../navigation";
 import { AppLink } from "../../navigation";
 import { BreadcrumbHeader } from "../../layout/breadcrumb-header";
 import { PageHeader } from "../../layout/page-header";
-import { Users, Plus, Trash2, ArrowUpRight, Crown, Loader2, Pencil, FileText, Save } from "lucide-react";
+import { Users, Plus, Trash2, ArrowUpRight, Crown, Loader2, Pencil, FileText, Save, KeyRound } from "lucide-react";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
@@ -62,6 +63,7 @@ import { toast } from "sonner";
 import type { Squad, SquadMember, SquadMemberStatus, SquadMemberStatusValue, Agent, MemberWithUser } from "@multica/core/types";
 import { useT } from "../../i18n";
 import { matchesPinyin } from "../../editor/extensions/pinyin-match";
+import { SquadMemberEnvDialog } from "./squad-member-env-dialog";
 
 export function SquadDetailPage() {
   const { t } = useT("squads");
@@ -115,8 +117,22 @@ export function SquadDetailPage() {
   const canManage =
     isWorkspaceAdmin || (!!currentUser && squad?.creator_id === currentUser.id);
 
+  // A member's env is injected into that agent's process, so editing it needs
+  // both gates the API enforces: manage the squad, and be the agent's owner or
+  // a workspace owner/admin (the agent env rule, MUL-5438). A squad creator
+  // therefore cannot reach the env of an agent they do not own.
+  const canManageMemberEnv = (m: SquadMember) => {
+    if (!canManage || m.member_type !== "agent") return false;
+    const agent = agents.find((a: Agent) => a.id === m.member_id);
+    return (
+      !!agent &&
+      canEditAgent(agent, { userId: currentUser?.id ?? null, role: myRole }).allowed
+    );
+  };
+
   const [showAddMember, setShowAddMember] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [envMember, setEnvMember] = useState<SquadMember | null>(null);
 
   const updateSquadMut = useMutation({
     mutationFn: (data: { name?: string; description?: string; instructions?: string; avatar_url?: string; leader_id?: string }) => api.updateSquad(squadId, data),
@@ -247,10 +263,22 @@ export function SquadDetailPage() {
           onSetLeader={(id) => setLeaderMut.mutate(id)}
           onRemoveMember={(m) => removeMemberMut.mutate(m)}
           onUpdateRole={async (m, role) => { await updateRoleMut.mutateAsync({ member: m, role }); }}
+          canManageMemberEnv={canManageMemberEnv}
+          onEditMemberEnv={setEnvMember}
           onSaveInstructions={async (next) => { await updateSquadMut.mutateAsync({ instructions: next }); toast.success(t(($) => $.toasts.instructions_saved)); }}
           setLeaderPending={setLeaderMut.isPending}
         />
       </div>
+
+      {envMember && (
+        <SquadMemberEnvDialog
+          squadId={squadId}
+          member={envMember}
+          memberName={getEntityName("agent", envMember.member_id)}
+          onClose={() => setEnvMember(null)}
+          onSaved={() => { void refetchMembers(); }}
+        />
+      )}
 
       {showAddMember && (
         <AddMemberDialog
@@ -956,6 +984,8 @@ function SquadOverviewPane({
   onSetLeader,
   onRemoveMember,
   onUpdateRole,
+  canManageMemberEnv,
+  onEditMemberEnv,
   onSaveInstructions,
   setLeaderPending,
 }: {
@@ -977,6 +1007,8 @@ function SquadOverviewPane({
   onSetLeader: (agentId: string) => void;
   onRemoveMember: (m: SquadMember) => void;
   onUpdateRole: (m: SquadMember, role: string) => Promise<void>;
+  canManageMemberEnv: (m: SquadMember) => boolean;
+  onEditMemberEnv: (m: SquadMember) => void;
   onSaveInstructions: (next: string) => Promise<void>;
   setLeaderPending: boolean;
 }) {
@@ -1034,6 +1066,8 @@ function SquadOverviewPane({
               onSetLeader={onSetLeader}
               onRemoveMember={onRemoveMember}
               onUpdateRole={onUpdateRole}
+              canManageMemberEnv={canManageMemberEnv}
+              onEditMemberEnv={onEditMemberEnv}
               setLeaderPending={setLeaderPending}
             />
           </div>
@@ -1099,6 +1133,8 @@ function SquadMembersTab({
   onSetLeader,
   onRemoveMember,
   onUpdateRole,
+  canManageMemberEnv,
+  onEditMemberEnv,
   setLeaderPending,
 }: {
   members: SquadMember[];
@@ -1115,6 +1151,8 @@ function SquadMembersTab({
   onSetLeader: (agentId: string) => void;
   onRemoveMember: (m: SquadMember) => void;
   onUpdateRole: (m: SquadMember, role: string) => Promise<void>;
+  canManageMemberEnv: (m: SquadMember) => boolean;
+  onEditMemberEnv: (m: SquadMember) => void;
   setLeaderPending: boolean;
 }) {
   const { t } = useT("squads");
@@ -1255,6 +1293,26 @@ function SquadMembersTab({
                   />
                   <TooltipContent>
                     {t(($) => $.members_tab.view_agent_tooltip)}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              {canManageMemberEnv(m) && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-foreground h-8 w-8 p-0"
+                        onClick={() => onEditMemberEnv(m)}
+                        aria-label={t(($) => $.members_tab.member_env_tooltip)}
+                      >
+                        <KeyRound className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>
+                    {t(($) => $.members_tab.member_env_tooltip)}
                   </TooltipContent>
                 </Tooltip>
               )}
