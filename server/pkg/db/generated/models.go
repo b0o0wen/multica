@@ -1325,6 +1325,7 @@ type SquadMember struct {
 	MemberID   pgtype.UUID        `json:"member_id"`
 	Role       string             `json:"role"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	CustomEnv  []byte             `json:"custom_env"`
 }
 
 type SysCronExecution struct {

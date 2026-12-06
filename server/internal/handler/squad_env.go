@@ -1,0 +1,354 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/multica-ai/multica/server/internal/logger"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
+	"github.com/multica-ai/multica/server/pkg/protocol"
+)
+
+// squadMemberEnvActivityRevealed and squadMemberEnvActivityUpdated are the
+// activity_log actions for the squad member env endpoints. Same contract as
+// the agent env pair in agent_env.go: keys only, never values, and stored
+// with a NULL issue_id because env access is not tied to an issue.
+const (
+	squadMemberEnvActivityRevealed = "squad_member_env_revealed"
+	squadMemberEnvActivityUpdated  = "squad_member_env_updated"
+)
+
+// SquadMemberEnvResponse is the wire shape for the dedicated member env
+// endpoint. Kept separate from SquadMemberResponse for the same reason
+// AgentEnvResponse is separate from AgentResponse: the member resource can
+// never start carrying values by accident.
+type SquadMemberEnvResponse struct {
+	SquadID   string            `json:"squad_id"`
+	MemberID  string            `json:"member_id"`
+	CustomEnv map[string]string `json:"custom_env"`
+}
+
+// UpdateSquadMemberEnvRequest is the wire shape for PUT
+// /api/squads/{id}/members/{memberId}/env.
+type UpdateSquadMemberEnvRequest struct {
+	CustomEnv map[string]string `json:"custom_env"`
+}
+
+// authorizeSquadMemberEnv enforces the auth contract for the member env
+// endpoints. Member-level env is injected into the agent's process, so it is
+// agent env management and nothing less:
+//
+//  1. The actor must resolve to a human member. Agent actors are rejected
+//     first, exactly as in authorizeAgentEnv (MUL-2600).
+//  2. The member must be able to manage the squad (canManageSquad).
+//  3. The member must be able to manage the underlying agent's env
+//     (canManageAgentEnv): its owner, or a workspace owner/admin.
+//
+// Requiring both is what keeps a squad creator from reaching an agent they do
+// not own. memberCanWireAgent lets a creator add a public agent to their
+// squad; without rule 3 that would hand them a path to set env — provider
+// endpoints, credentials — on someone else's agent.
+//
+// memberId is the agent id of an agent member. Human members have no env, so
+// a non-agent member id resolves to 404.
+//
+// All non-2xx branches write their own response and return ok=false.
+func (h *Handler) authorizeSquadMemberEnv(w http.ResponseWriter, r *http.Request) (db.Squad, db.SquadMember, db.Agent, db.Member, bool) {
+	workspaceID := workspaceIDFromURL(r, "workspaceId")
+	member, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found")
+	if !ok {
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+
+	// resolveActor returns "agent" only for a server-validated task token or
+	// an X-Agent-ID / X-Task-ID pair whose task belongs to that agent.
+	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actorType == "agent" {
+		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+
+	squad, _, ok := h.loadSquadInWorkspace(w, r)
+	if !ok {
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+	if !canManageSquad(member, squad) {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+
+	memberUUID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "memberId"), "member id")
+	if !ok {
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+	squadMember, err := h.Queries.GetSquadMember(r.Context(), db.GetSquadMemberParams{
+		SquadID:    squad.ID,
+		MemberType: "agent",
+		MemberID:   memberUUID,
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "squad member not found or not an agent")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+	agent, err := h.Queries.GetAgentInWorkspace(r.Context(), db.GetAgentInWorkspaceParams{
+		ID:          memberUUID,
+		WorkspaceID: squad.WorkspaceID,
+	})
+	if err != nil {
+		writeError(w, http.StatusNotFound, "squad member not found or not an agent")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+	if !canManageAgentEnv(agent, member) {
+		writeError(w, http.StatusForbidden, "only the agent owner or a workspace owner/admin can manage this agent's env")
+		return db.Squad{}, db.SquadMember{}, db.Agent{}, db.Member{}, false
+	}
+
+	return squad, squadMember, agent, member, true
+}
+
+// GetSquadMemberEnv returns the plaintext member env map after gating through
+// authorizeSquadMemberEnv. Audit is fail-closed for the same reason as
+// GetAgentEnv: a reveal that cannot be recorded must not be served.
+func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
+	squad, squadMember, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
+	if !ok {
+		return
+	}
+
+	customEnv := unmarshalSquadMemberEnv(squadMember)
+
+	revealedKeys := sortedKeys(customEnv)
+	details, _ := json.Marshal(map[string]any{
+		"squad_id":      uuidToString(squad.ID),
+		"squad_name":    squad.Name,
+		"member_id":     uuidToString(agent.ID),
+		"agent_name":    agent.Name,
+		"revealed_keys": revealedKeys,
+		"key_count":     len(revealedKeys),
+	})
+	if _, err := h.Queries.CreateActivity(r.Context(), db.CreateActivityParams{
+		ID:          dbid.NewV7(),
+		WorkspaceID: squad.WorkspaceID,
+		IssueID:     pgtype.UUID{},
+		ActorType:   pgtype.Text{String: "member", Valid: true},
+		ActorID:     parseUUID(uuidToString(member.UserID)),
+		Action:      squadMemberEnvActivityRevealed,
+		Details:     details,
+	}); err != nil {
+		slog.Error("squad_member_env_revealed audit write failed; refusing to serve plaintext",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "audit log write failed; refusing to serve env without a recorded reveal")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, SquadMemberEnvResponse{
+		SquadID:   uuidToString(squad.ID),
+		MemberID:  uuidToString(agent.ID),
+		CustomEnv: customEnv,
+	})
+}
+
+// UpdateSquadMemberEnv replaces a member's env wholesale. The **** sentinel
+// and the audit diff come from mergeAgentEnv, so this endpoint preserves
+// masked values exactly like PUT /api/agents/{id}/env. Persist and audit
+// share one transaction: an audit outage rolls the write back, and a failed
+// write leaves no audit row claiming a change that never happened.
+func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
+	squad, squadMember, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
+	if !ok {
+		return
+	}
+
+	var req UpdateSquadMemberEnvRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.CustomEnv == nil {
+		req.CustomEnv = map[string]string{}
+	}
+
+	merged, audit := mergeAgentEnv(unmarshalSquadMemberEnv(squadMember), req.CustomEnv)
+
+	envBytes, err := json.Marshal(merged)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encode env")
+		return
+	}
+
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		slog.Error("squad member env update: begin tx failed",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "failed to update env")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	if _, err := qtx.UpdateSquadMemberCustomEnv(r.Context(), db.UpdateSquadMemberCustomEnvParams{
+		SquadID:    squad.ID,
+		MemberType: "agent",
+		MemberID:   agent.ID,
+		CustomEnv:  envBytes,
+	}); err != nil {
+		slog.Warn("update squad member custom_env failed",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "failed to update env")
+		return
+	}
+
+	details, _ := json.Marshal(map[string]any{
+		"squad_id":       uuidToString(squad.ID),
+		"squad_name":     squad.Name,
+		"member_id":      uuidToString(agent.ID),
+		"agent_name":     agent.Name,
+		"added_keys":     audit.added,
+		"removed_keys":   audit.removed,
+		"changed_keys":   audit.changed,
+		"preserved_keys": audit.preserved,
+	})
+	if _, err := qtx.CreateActivity(r.Context(), db.CreateActivityParams{
+		ID:          dbid.NewV7(),
+		WorkspaceID: squad.WorkspaceID,
+		IssueID:     pgtype.UUID{},
+		ActorType:   pgtype.Text{String: "member", Valid: true},
+		ActorID:     parseUUID(uuidToString(member.UserID)),
+		Action:      squadMemberEnvActivityUpdated,
+		Details:     details,
+	}); err != nil {
+		slog.Error("squad_member_env_updated audit write failed; rolling back update",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "audit log write failed; env update rolled back")
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		slog.Error("squad member env update: tx commit failed",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "failed to update env")
+		return
+	}
+
+	// Same event the other member mutations publish, so other clients refresh
+	// the member list and its "N variables configured" count. The payload
+	// carries only the squad id.
+	h.publish(protocol.EventSquadUpdated, uuidToString(squad.WorkspaceID), "member", uuidToString(member.UserID), map[string]any{
+		"squad_id": uuidToString(squad.ID),
+	})
+
+	writeJSON(w, http.StatusOK, SquadMemberEnvResponse{
+		SquadID:   uuidToString(squad.ID),
+		MemberID:  uuidToString(agent.ID),
+		CustomEnv: merged,
+	})
+}
+
+// ── Claim-time overlay ──────────────────────────────────────────────────────
+
+// applySquadMemberEnv layers the member-level env of squadID onto the claimed
+// agent payload, member values winning over the agent's own on the same key.
+//
+// The lookup is keyed on (squad, agent, the agent's own workspace) and returns
+// no row unless the agent is an agent member of a live squad in that
+// workspace, so the caller only has to name the squad. Best-effort: a failed
+// read keeps the agent's base env rather than failing the claim, matching the
+// runtime MCP overlay above it. Read on every claim, so an edit lands on the
+// agent's next task with nothing to restart.
+func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, agent db.Agent, taskAgent *TaskAgentData) {
+	if taskAgent == nil || !squadID.Valid {
+		return
+	}
+	raw, err := h.Queries.GetSquadAgentMemberCustomEnv(ctx, db.GetSquadAgentMemberCustomEnvParams{
+		SquadID:     squadID,
+		MemberID:    agent.ID,
+		WorkspaceID: agent.WorkspaceID,
+	})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("daemon claim: load squad member env failed; using agent custom_env",
+				"squad_id", uuidToString(squadID), "agent_id", uuidToString(agent.ID), "error", err)
+		}
+		return
+	}
+	memberEnv, err := decodeEnvMap(raw)
+	if err != nil {
+		slog.Warn("failed to unmarshal squad member custom_env",
+			"squad_id", uuidToString(squadID), "agent_id", uuidToString(agent.ID), "error", err)
+		return
+	}
+	if len(memberEnv) == 0 {
+		return
+	}
+	merged := make(map[string]string, len(taskAgent.CustomEnv)+len(memberEnv))
+	for k, v := range taskAgent.CustomEnv {
+		merged[k] = v
+	}
+	for k, v := range memberEnv {
+		merged[k] = v
+	}
+	taskAgent.CustomEnv = merged
+}
+
+// squadScopeForClaim names the squad an issue-bound task belongs to when the
+// task row carries no squad_id of its own. It covers the two ways an agent
+// runs as a squad member without a leader having delegated to it by mention:
+//
+//   - the issue is assigned to the squad, so any member's run on it is the
+//     squad's work;
+//   - the issue was created by one of the squad's leader runs (a child issue
+//     handed to a member), recorded as origin_type "agent_create" with the
+//     creating task as origin_id.
+//
+// Returns an invalid UUID when neither applies. Membership is not checked
+// here; applySquadMemberEnv finds no row for a non-member and does nothing.
+func (h *Handler) squadScopeForClaim(ctx context.Context, issue db.Issue) pgtype.UUID {
+	if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" && issue.AssigneeID.Valid {
+		return issue.AssigneeID
+	}
+	if !issue.OriginType.Valid || issue.OriginType.String != "agent_create" || !issue.OriginID.Valid {
+		return pgtype.UUID{}
+	}
+	origin, err := h.Queries.GetAgentTaskInWorkspace(ctx, db.GetAgentTaskInWorkspaceParams{
+		ID:          issue.OriginID,
+		WorkspaceID: issue.WorkspaceID,
+	})
+	if err != nil || !origin.IsLeaderTask || !origin.SquadID.Valid {
+		return pgtype.UUID{}
+	}
+	return origin.SquadID
+}
+
+// unmarshalSquadMemberEnv decodes a member's stored custom_env into a map,
+// returning an empty (never nil) map so callers can iterate safely.
+func unmarshalSquadMemberEnv(m db.SquadMember) map[string]string {
+	out, err := decodeEnvMap(m.CustomEnv)
+	if err != nil {
+		slog.Warn("failed to unmarshal squad member custom_env", "squad_member_id", uuidToString(m.ID), "error", err)
+		return map[string]string{}
+	}
+	return out
+}
+
+// decodeEnvMap decodes a stored env JSON object. The returned map is never
+// nil, including for a JSON null.
+func decodeEnvMap(raw []byte) (map[string]string, error) {
+	out := map[string]string{}
+	if len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, nil
+}

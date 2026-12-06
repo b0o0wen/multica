@@ -56,6 +56,12 @@ type SquadMemberResponse struct {
 	MemberID   string `json:"member_id"`
 	Role       string `json:"role"`
 	CreatedAt  string `json:"created_at"`
+	// Member-level env metadata, mirroring has_custom_env /
+	// custom_env_key_count on AgentResponse. The values themselves are never
+	// serialized on this resource: reading them requires the dedicated member
+	// env endpoint, which audits every reveal (squad_env.go).
+	HasCustomEnv      bool `json:"has_custom_env"`
+	CustomEnvKeyCount int  `json:"custom_env_key_count"`
 }
 
 // ── Converters ──────────────────────────────────────────────────────────────
@@ -79,13 +85,25 @@ func (h *Handler) squadToResponse(s db.Squad) SquadResponse {
 }
 
 func squadMemberToResponse(m db.SquadMember) SquadMemberResponse {
+	// Count keys only; the decoded map never reaches the response.
+	envKeyCount := 0
+	if len(m.CustomEnv) > 0 {
+		var customEnv map[string]string
+		if err := json.Unmarshal(m.CustomEnv, &customEnv); err != nil {
+			slog.Warn("failed to unmarshal squad member custom_env",
+				"squad_member_id", uuidToString(m.ID), "error", err)
+		}
+		envKeyCount = len(customEnv)
+	}
 	return SquadMemberResponse{
-		ID:         uuidToString(m.ID),
-		SquadID:    uuidToString(m.SquadID),
-		MemberType: m.MemberType,
-		MemberID:   uuidToString(m.MemberID),
-		Role:       m.Role,
-		CreatedAt:  timestampToString(m.CreatedAt),
+		ID:                uuidToString(m.ID),
+		SquadID:           uuidToString(m.SquadID),
+		MemberType:        m.MemberType,
+		MemberID:          uuidToString(m.MemberID),
+		Role:              m.Role,
+		CreatedAt:         timestampToString(m.CreatedAt),
+		HasCustomEnv:      envKeyCount > 0,
+		CustomEnvKeyCount: envKeyCount,
 	}
 }
 

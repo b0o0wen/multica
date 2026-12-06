@@ -2523,6 +2523,15 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		RuntimeConfig:         runtimeConfig,
 		DisabledRuntimeSkills: disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider),
 	}
+	// A task that carries a squad_id runs as a member of that squad: its
+	// leader (leader tasks are stamped at enqueue) or a worker the leader
+	// delegated to. Layer that member's env over the agent's own. This is the
+	// single place a claimed task's agent payload is assembled, so every task
+	// kind gets the same overlay; read per claim, an edit lands on the next
+	// task with nothing to restart.
+	if task.SquadID.Valid {
+		h.applySquadMemberEnv(r.Context(), task.SquadID, agent, resp.Agent)
+	}
 	// System agents carry a product-owned instruction layer that ships with
 	// this binary instead of being copied into their row at creation. That
 	// is what makes it hot-updatable: editing the embedded file and
@@ -2615,6 +2624,16 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		resp.WorkspaceID = uuidToString(issue.WorkspaceID)
 		if failure := h.rejectClaimOnWorkspaceMismatch(r.Context(), task, resp.WorkspaceID, runtimeID, runtimeWorkspaceID, false); failure != nil {
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failure
+		}
+		// An unstamped task still runs as squad work when the issue itself
+		// belongs to a squad the agent is a member of — a squad-assigned
+		// issue, or a child issue one of the squad's leader runs handed to a
+		// member. A stamped squad_id above always wins: it is the delegation's
+		// own record of which squad delegated.
+		if !task.SquadID.Valid {
+			if squadID := h.squadScopeForClaim(r.Context(), issue); squadID.Valid {
+				h.applySquadMemberEnv(r.Context(), squadID, agent, resp.Agent)
+			}
 		}
 		resp.ThreadName = issue.Title
 		issueNumber = issue.Number
@@ -3499,27 +3518,33 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 					if squad, err := h.Queries.GetSquadInWorkspace(r.Context(), db.GetSquadInWorkspaceParams{
 						ID:          squadUUID,
 						WorkspaceID: wsUUID,
-					}); err == nil && uuidToString(squad.LeaderID) == resp.Agent.ID {
-						// Quick-create has no issue yet — there is no parent
-						// status to own on this turn. Once the leader opens the
-						// issue with the squad as assignee, the issue-bound
-						// claim path above grants ownership.
-						briefing := buildSquadLeaderBriefing(r.Context(), h.Queries, squad, false)
-						if strings.TrimSpace(resp.Agent.Instructions) == "" {
-							resp.Agent.Instructions = briefing
-						} else {
-							resp.Agent.Instructions = resp.Agent.Instructions + "\n\n" + briefing
+					}); err == nil {
+						// The user picked this squad, so the run is squad work
+						// whoever its leader is today: member env follows
+						// membership, as it does for issue-bound tasks.
+						h.applySquadMemberEnv(r.Context(), squad.ID, agent, resp.Agent)
+						if uuidToString(squad.LeaderID) == resp.Agent.ID {
+							// Quick-create has no issue yet — there is no parent
+							// status to own on this turn. Once the leader opens the
+							// issue with the squad as assignee, the issue-bound
+							// claim path above grants ownership.
+							briefing := buildSquadLeaderBriefing(r.Context(), h.Queries, squad, false)
+							if strings.TrimSpace(resp.Agent.Instructions) == "" {
+								resp.Agent.Instructions = briefing
+							} else {
+								resp.Agent.Instructions = resp.Agent.Instructions + "\n\n" + briefing
+							}
+							// Surface the squad identity to the daemon so the
+							// quick-create prompt defaults the new issue's
+							// assignee to the squad, not the leader agent.
+							resp.SquadID = uuidToString(squad.ID)
+							resp.SquadName = squad.Name
+							slog.Debug("injected squad leader briefing for quick-create",
+								"squad_id", uuidToString(squad.ID),
+								"squad_name", squad.Name,
+								"leader_agent_id", resp.Agent.ID,
+							)
 						}
-						// Surface the squad identity to the daemon so the
-						// quick-create prompt defaults the new issue's
-						// assignee to the squad, not the leader agent.
-						resp.SquadID = uuidToString(squad.ID)
-						resp.SquadName = squad.Name
-						slog.Debug("injected squad leader briefing for quick-create",
-							"squad_id", uuidToString(squad.ID),
-							"squad_name", squad.Name,
-							"leader_agent_id", resp.Agent.ID,
-						)
 					}
 				}
 			}
