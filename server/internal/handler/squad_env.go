@@ -17,14 +17,31 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-// squadMemberEnvActivityRevealed and squadMemberEnvActivityUpdated are the
+// squadMemberEnvActivityRead and squadMemberEnvActivityUpdated are the
 // activity_log actions for the squad member env endpoints. Same contract as
 // the agent env pair in agent_env.go: keys only, never values, and stored
 // with a NULL issue_id because env access is not tied to an issue.
+//
+// The read action is not a "reveal": unlike the agent env endpoint, a
+// member's VALUES are never served. Unlocking them the way the agent
+// endpoint does would have to be its own explicit, audited operation, which
+// nothing in the requirement asks for.
 const (
-	squadMemberEnvActivityRevealed = "squad_member_env_revealed"
-	squadMemberEnvActivityUpdated  = "squad_member_env_updated"
+	squadMemberEnvActivityRead    = "squad_member_env_read"
+	squadMemberEnvActivityUpdated = "squad_member_env_updated"
 )
+
+// maskedSquadMemberEnv renders a member's env for the wire: every key, no
+// value. **** is the sentinel PUT reads back as "keep the stored value", so
+// a client that round-trips this map can add, replace and remove variables
+// without ever holding a secret — and cannot destroy one by saving it.
+func maskedSquadMemberEnv(env map[string]string) map[string]string {
+	masked := make(map[string]string, len(env))
+	for key := range env {
+		masked[key] = envSentinel
+	}
+	return masked
+}
 
 // SquadMemberEnvResponse is the wire shape for the dedicated member env
 // endpoint. Kept separate from SquadMemberResponse for the same reason
@@ -121,9 +138,12 @@ func (h *Handler) authorizeSquadMemberEnv(w http.ResponseWriter, r *http.Request
 	return squad, squadMember, agent, member, true
 }
 
-// GetSquadMemberEnv returns the plaintext member env map after gating through
-// authorizeSquadMemberEnv. Audit is fail-closed for the same reason as
-// GetAgentEnv: a reveal that cannot be recorded must not be served.
+// GetSquadMemberEnv returns the member's variable NAMES with masked values
+// after gating through authorizeSquadMemberEnv. Values are never served: the
+// contract is that a member's env stays masked in API responses, so this
+// endpoint discloses which variables exist and nothing else. Audit is
+// fail-closed for the same reason as GetAgentEnv: a read that cannot be
+// recorded must not be served.
 func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 	squad, squadMember, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
 	if !ok {
@@ -136,14 +156,14 @@ func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	revealedKeys := sortedKeys(customEnv)
+	listedKeys := sortedKeys(customEnv)
 	details, _ := json.Marshal(map[string]any{
-		"squad_id":      uuidToString(squad.ID),
-		"squad_name":    squad.Name,
-		"member_id":     uuidToString(agent.ID),
-		"agent_name":    agent.Name,
-		"revealed_keys": revealedKeys,
-		"key_count":     len(revealedKeys),
+		"squad_id":    uuidToString(squad.ID),
+		"squad_name":  squad.Name,
+		"member_id":   uuidToString(agent.ID),
+		"agent_name":  agent.Name,
+		"listed_keys": listedKeys,
+		"key_count":   len(listedKeys),
 	})
 	if _, err := h.Queries.CreateActivity(r.Context(), db.CreateActivityParams{
 		ID:          dbid.NewV7(),
@@ -151,19 +171,19 @@ func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		IssueID:     pgtype.UUID{},
 		ActorType:   pgtype.Text{String: "member", Valid: true},
 		ActorID:     parseUUID(uuidToString(member.UserID)),
-		Action:      squadMemberEnvActivityRevealed,
+		Action:      squadMemberEnvActivityRead,
 		Details:     details,
 	}); err != nil {
-		slog.Error("squad_member_env_revealed audit write failed; refusing to serve plaintext",
+		slog.Error("squad_member_env_read audit write failed; refusing to serve the key list",
 			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
-		writeError(w, http.StatusInternalServerError, "audit log write failed; refusing to serve env without a recorded reveal")
+		writeError(w, http.StatusInternalServerError, "audit log write failed; refusing to serve env without a recorded read")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, SquadMemberEnvResponse{
 		SquadID:   uuidToString(squad.ID),
 		MemberID:  uuidToString(agent.ID),
-		CustomEnv: customEnv,
+		CustomEnv: maskedSquadMemberEnv(customEnv),
 	})
 }
 
@@ -174,8 +194,14 @@ func (h *Handler) GetSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 // data keys are configured. Persist and audit share one transaction: an audit
 // outage rolls the write back, and a failed write leaves no audit row
 // claiming a change that never happened.
+//
+// Read, merge and write happen under a row lock taken inside that
+// transaction. Resolving **** against a map read before it would let a value
+// another request rotated in between be restored by this one — and the audit
+// would still record the key as preserved. The response carries the stored
+// key names with masked values, never the values themselves.
 func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
-	squad, squadMember, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
+	squad, _, agent, member, ok := h.authorizeSquadMemberEnv(w, r)
 	if !ok {
 		return
 	}
@@ -189,7 +215,33 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		req.CustomEnv = map[string]string{}
 	}
 
-	existing, err := h.squadMemberCustomEnv(squadMember, squad.WorkspaceID)
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		slog.Error("squad member env update: begin tx failed",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "failed to update env")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+
+	locked, err := qtx.LockSquadMemberForEnvUpdate(r.Context(), db.LockSquadMemberForEnvUpdateParams{
+		SquadID:    squad.ID,
+		MemberType: "agent",
+		MemberID:   agent.ID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "squad member not found or not an agent")
+			return
+		}
+		slog.Warn("lock squad member for env update failed",
+			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
+		writeError(w, http.StatusInternalServerError, "failed to update env")
+		return
+	}
+
+	existing, err := h.squadMemberCustomEnv(locked, squad.WorkspaceID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to read env")
 		return
@@ -211,16 +263,6 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to encrypt env")
 		return
 	}
-
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		slog.Error("squad member env update: begin tx failed",
-			append(logger.RequestAttrs(r), "error", err, "squad_id", uuidToString(squad.ID), "agent_id", uuidToString(agent.ID))...)
-		writeError(w, http.StatusInternalServerError, "failed to update env")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
 
 	if _, err := qtx.UpdateSquadMemberCustomEnv(r.Context(), db.UpdateSquadMemberCustomEnvParams{
 		SquadID:         squad.ID,
@@ -277,7 +319,7 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SquadMemberEnvResponse{
 		SquadID:   uuidToString(squad.ID),
 		MemberID:  uuidToString(agent.ID),
-		CustomEnv: merged,
+		CustomEnv: maskedSquadMemberEnv(merged),
 	})
 }
 
@@ -288,12 +330,24 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 //
 // The lookup is keyed on (squad, agent, the agent's own workspace) and returns
 // no row unless the agent is an agent member of a live squad in that
-// workspace, so the caller only has to name the squad. A lookup that fails
-// keeps the agent's base env rather than failing the claim, matching the
-// runtime MCP overlay above it; a sealed member value that cannot be opened is
-// returned, because launching without its credentials would run a
-// misconfigured agent (see failSecretUnavailable). Read on every claim, so an
-// edit lands on the agent's next task with nothing to restart.
+// workspace, so the caller only has to name the squad. Only a confirmed
+// non-member keeps the agent's base env; a read FAILURE is returned as
+// squadMemberEnvLoadError so the claim does not launch, and a sealed member
+// value that cannot be opened is returned for the same reason: launching
+// without this squad's credentials would run a misconfigured agent (see
+// failSecretUnavailable). Read on every claim, so an edit lands on the agent's
+// next task with nothing to restart.
+//
+// squadMemberEnvLoadError marks a failed READ of the member row, as opposed to
+// a member that is not in the squad. When a squad exists to give an agent
+// different credentials, a transient read error must not silently start the
+// run on the agent's global ones, so the caller preserves the task for
+// redelivery instead of launching it.
+type squadMemberEnvLoadError struct{ err error }
+
+func (e *squadMemberEnvLoadError) Error() string { return e.err.Error() }
+
+func (e *squadMemberEnvLoadError) Unwrap() error { return e.err }
 func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, agent db.Agent, taskAgent *TaskAgentData) error {
 	if taskAgent == nil || !squadID.Valid {
 		return nil
@@ -304,11 +358,12 @@ func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, 
 		WorkspaceID: agent.WorkspaceID,
 	})
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("daemon claim: load squad member env failed; using agent custom_env",
-				"squad_id", uuidToString(squadID), "agent_id", uuidToString(agent.ID), "error", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Not an agent member of that squad, or the squad is archived:
+			// the agent's own env is the whole story.
+			return nil
 		}
-		return nil
+		return &squadMemberEnvLoadError{err: err}
 	}
 	memberEnv, err := h.squadMemberCustomEnv(member, agent.WorkspaceID)
 	if err != nil {

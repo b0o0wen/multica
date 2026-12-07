@@ -770,6 +770,40 @@ func (q *Queries) LockSquadForUpdate(ctx context.Context, arg LockSquadForUpdate
 	return i, err
 }
 
+const lockSquadMemberForEnvUpdate = `-- name: LockSquadMemberForEnvUpdate :one
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member
+WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
+FOR UPDATE
+`
+
+type LockSquadMemberForEnvUpdateParams struct {
+	SquadID    pgtype.UUID `json:"squad_id"`
+	MemberType string      `json:"member_type"`
+	MemberID   pgtype.UUID `json:"member_id"`
+}
+
+// Serializes concurrent writes to one member's env. The update reads the
+// stored map, resolves the **** sentinel against it and writes the whole map
+// back, so a read outside the transaction could resurrect a value another
+// request rotated in between (and audit it as preserved). Taking this lock
+// first makes read-merge-write atomic per member; the caller reads the row it
+// locked, never the one it loaded for authorization.
+func (q *Queries) LockSquadMemberForEnvUpdate(ctx context.Context, arg LockSquadMemberForEnvUpdateParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, lockSquadMemberForEnvUpdate, arg.SquadID, arg.MemberType, arg.MemberID)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
+	)
+	return i, err
+}
+
 const removeSquadMember = `-- name: RemoveSquadMember :execrows
 DELETE FROM squad_member
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3

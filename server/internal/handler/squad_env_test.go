@@ -80,9 +80,9 @@ func latestSquadEnvActivity(t *testing.T, action string, fx squadEnvFixture, mem
 }
 
 // TestSquadMemberEnv_RevealUpdateAndMasking is the happy path and the wire
-// contract in one: plaintext only through the dedicated endpoint, the ****
-// sentinel preserving masked values, audit rows naming keys but never values,
-// and the member list carrying a count instead of the map.
+// contract in one: neither endpoint ever serves a value, the **** sentinel
+// preserves what is stored, audit rows name keys but never values, and the
+// member list carries a count instead of the map.
 func TestSquadMemberEnv_RevealUpdateAndMasking(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -102,11 +102,14 @@ func TestSquadMemberEnv_RevealUpdateAndMasking(t *testing.T) {
 	if revealed.SquadID != fx.SquadID || revealed.MemberID != fx.WorkerID {
 		t.Fatalf("reveal response ids = (%s, %s), want (%s, %s)", revealed.SquadID, revealed.MemberID, fx.SquadID, fx.WorkerID)
 	}
-	if revealed.CustomEnv["API_KEY"] != "secret-value" {
-		t.Fatalf("expected plaintext API_KEY for an authorised human, got %v", revealed.CustomEnv)
+	if revealed.CustomEnv["API_KEY"] != envSentinel || revealed.CustomEnv["KEEP"] != envSentinel {
+		t.Fatalf("read response must mask every value, got %v", revealed.CustomEnv)
+	}
+	if strings.Contains(w.Body.String(), "secret-value") || strings.Contains(w.Body.String(), "keep-value") {
+		t.Fatalf("read response leaked a value: %s", w.Body.String())
 	}
 
-	actorID, details := latestSquadEnvActivity(t, squadMemberEnvActivityRevealed, fx, fx.WorkerID)
+	actorID, details := latestSquadEnvActivity(t, squadMemberEnvActivityRead, fx, fx.WorkerID)
 	if actorID != testUserID {
 		t.Errorf("reveal audit actor_id = %s, want %s", actorID, testUserID)
 	}
@@ -129,8 +132,11 @@ func TestSquadMemberEnv_RevealUpdateAndMasking(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decode update response: %v", err)
 	}
-	if !envMapsEqual(updated.CustomEnv, want) {
-		t.Errorf("update response env = %v, want %v", updated.CustomEnv, want)
+	if !envMapsEqual(updated.CustomEnv, map[string]string{"KEEP": envSentinel, "NEW": envSentinel}) {
+		t.Errorf("update response env = %v, want every value masked", updated.CustomEnv)
+	}
+	if strings.Contains(w.Body.String(), "keep-value") || strings.Contains(w.Body.String(), "fresh") {
+		t.Errorf("update response leaked a value: %s", w.Body.String())
 	}
 
 	// jsonb comes back with canonical whitespace, so compare decoded fields
@@ -223,12 +229,12 @@ func TestSquadMemberEnv_SealedAtRest(t *testing.T) {
 		t.Fatalf("opened env = %v, want the %q the caller saved", opened, secret)
 	}
 
-	// An authorised human still reads the real value, and the member list
-	// still carries only the count.
+	// An authorised human still sees the key, with a masked value, and the
+	// member list still carries only the count.
 	w = httptest.NewRecorder()
 	testHandler.GetSquadMemberEnv(w, squadEnvReq("", http.MethodGet, fx, fx.WorkerID, nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), secret) {
-		t.Fatalf("GetSquadMemberEnv: expected 200 with plaintext, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), `"API_KEY":"****"`) {
+		t.Fatalf("GetSquadMemberEnv: expected 200 with masked values, got %d: %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	testHandler.ListSquadMembers(w, squadScopeReq("", http.MethodGet, "/api/squads/members", nil, map[string]string{"id": fx.SquadID}))
@@ -311,7 +317,7 @@ func TestSquadMemberEnv_PermissionMatrix(t *testing.T) {
 				if w.Code != tc.want {
 					t.Fatalf("%s as %s: expected %d, got %d: %s", call.method, tc.name, tc.want, w.Code, w.Body.String())
 				}
-				if tc.want != http.StatusOK && strings.Contains(w.Body.String(), "secret-value") {
+				if strings.Contains(w.Body.String(), "secret-value") || strings.Contains(w.Body.String(), "overwritten") {
 					t.Fatalf("%s as %s leaked an env value: %s", call.method, tc.name, w.Body.String())
 				}
 			}

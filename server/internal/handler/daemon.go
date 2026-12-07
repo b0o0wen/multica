@@ -3313,6 +3313,17 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			"error_agent_secret_unavailable", http.StatusConflict, "agent settings could not be decrypted",
 		)
 	}
+	// A member row that cannot be READ is not a member that is not in the
+	// squad: only the latter may fall back to the agent's own env, so a read
+	// failure preserves the task for redelivery instead of launching it with
+	// the wrong squad's credentials.
+	squadMemberEnvFailure := func(squadID pgtype.UUID, err error) *claimBuildFailure {
+		var loadErr *squadMemberEnvLoadError
+		if errors.As(err, &loadErr) {
+			return h.rejectClaimSourceLoad(r.Context(), task, loadErr.err, "squad member env", uuidToString(squadID))
+		}
+		return failSecretUnavailable(err)
+	}
 	customEnv, envErr := h.agentCustomEnv(agent)
 	customArgs, argsErr := h.agentCustomArgs(agent)
 	mcpConfig, mcpErr := h.agentMcpConfig(agent)
@@ -3417,7 +3428,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// opened fails the claim like the agent's own settings.
 	if task.SquadID.Valid {
 		if err := h.applySquadMemberEnv(r.Context(), task.SquadID, agent, resp.Agent); err != nil {
-			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failSecretUnavailable(err)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, squadMemberEnvFailure(task.SquadID, err)
 		}
 	}
 	// System agents carry a product-owned instruction layer that ships with
@@ -3504,7 +3515,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if !task.SquadID.Valid {
 			if squadID := h.squadScopeForClaim(r.Context(), issue); squadID.Valid {
 				if err := h.applySquadMemberEnv(r.Context(), squadID, agent, resp.Agent); err != nil {
-					return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failSecretUnavailable(err)
+					return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, squadMemberEnvFailure(squadID, err)
 				}
 			}
 		}
@@ -4505,7 +4516,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 						// whoever its leader is today: member env follows
 						// membership, as it does for issue-bound tasks.
 						if err := h.applySquadMemberEnv(r.Context(), squad.ID, agent, resp.Agent); err != nil {
-							return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failSecretUnavailable(err)
+							return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, squadMemberEnvFailure(squad.ID, err)
 						}
 						if uuidToString(squad.LeaderID) == resp.Agent.ID {
 							// Quick-create has no issue yet — there is no parent

@@ -153,6 +153,17 @@ WHERE sm.squad_id = $1
   AND s.workspace_id = $3
   AND s.archived_at IS NULL;
 
+-- name: LockSquadMemberForEnvUpdate :one
+-- Serializes concurrent writes to one member's env. The update reads the
+-- stored map, resolves the **** sentinel against it and writes the whole map
+-- back, so a read outside the transaction could resurrect a value another
+-- request rotated in between (and audit it as preserved). Taking this lock
+-- first makes read-merge-write atomic per member; the caller reads the row it
+-- locked, never the one it loaded for authorization.
+SELECT * FROM squad_member
+WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
+FOR UPDATE;
+
 -- name: CountSquadMembers :one
 SELECT count(*) FROM squad_member WHERE squad_id = $1;
 

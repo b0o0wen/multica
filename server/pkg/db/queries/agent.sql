@@ -2059,14 +2059,16 @@ WHERE context->>'wakeup_id' IS NULL AND issue_id = @issue_id
 -- a member turn, not even of the same squad: a queued member obligation is
 -- not overwritten by leader input, so that comment defers and is replayed as
 -- the leader turn once the member run completes. A comment routing to a
--- squad-member turn folds into a member turn of that squad or any leader
--- turn, and gives a generic turn its member role. A member turn keeps its
--- member role under any later comment, including a plain human @mention:
--- that run was already going to execute as the squad's member (its env
--- follows the role), so the folded comment does not demote it. Nothing
--- overwrites a member obligation of another squad or a different squad's
--- leader context; when only those match, no row is returned and the caller
--- defers.
+-- squad-member turn folds into a member turn of THAT squad or a generic
+-- turn, which then takes the member role. It never folds into a leader
+-- turn, of that squad or any other: a leader turn runs under the leader
+-- role and that squad's member env, so consuming another squad's delegation
+-- there would execute it with the wrong squad's variables. A member turn
+-- keeps its member role under a later plain human @mention: that run was
+-- already going to execute as the squad's member (its env follows the
+-- role), so the folded comment does not demote it. Nothing overwrites a
+-- member obligation of another squad or any leader context; when only those
+-- match, no row is returned and the caller defers.
 --
 -- Returns pgx.ErrNoRows when no queued task exists (it was claimed/started
 -- between the dedup check and this call, or the only task is already
@@ -2118,9 +2120,9 @@ WHERE id = (
               OR (NOT t.is_leader_task AND t.squad_id IS NULL)))
           OR (sqlc.narg('new_leader_squad_id')::uuid IS NULL AND (
               sqlc.narg('new_member_squad_id')::uuid IS NULL
-              OR t.is_leader_task
-              OR t.squad_id IS NULL
-              OR t.squad_id = sqlc.narg('new_member_squad_id')::uuid))
+              OR (NOT t.is_leader_task AND (
+                  t.squad_id IS NULL
+                  OR t.squad_id = sqlc.narg('new_member_squad_id')::uuid))))
       )
       AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id(@new_trigger_comment_id::uuid)
       AND (

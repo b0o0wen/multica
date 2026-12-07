@@ -16,7 +16,10 @@ import (
 // run with no squad role yet takes the one the new comment routes to; a
 // member obligation (even of the same squad) and a different squad's leader
 // context are never overwritten by leader input, so those comments defer
-// instead of merging.
+// instead of merging. Member input is the mirror image: it folds into a
+// member turn of its own squad or a generic turn, and never into a leader
+// turn of any squad — that turn would run the delegation under the leader
+// role with another squad's member env.
 func TestMergeCommentIntoPendingTask_SquadRole(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -36,7 +39,8 @@ func TestMergeCommentIntoPendingTask_SquadRole(t *testing.T) {
 		{name: "leader comment does not overwrite a same-squad member turn", pendingIs: false, pendingHas: true, incoming: "leader:own"},
 		{name: "generic turn becomes a member turn", pendingIs: false, pendingHas: false, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
 		{name: "member turn folds another delegation from its own squad", pendingIs: false, pendingHas: true, incoming: "member:own", merge: true, wantLeader: false, wantSquad: "own"},
-		{name: "leader turn keeps its role under a member-role comment", pendingIs: true, pendingHas: true, incoming: "member:own", merge: true, wantLeader: true, wantSquad: "own"},
+		{name: "member-role comment does not overwrite a same-squad leader turn", pendingIs: true, pendingHas: true, incoming: "member:own"},
+		{name: "another squad's delegation does not overwrite a leader turn", pendingIs: true, pendingHas: true, incoming: "member:other"},
 		{name: "member turn keeps its role under a plain comment", pendingIs: false, pendingHas: true, incoming: "generic", merge: true, wantLeader: false, wantSquad: "own"},
 		{name: "leader turn keeps its role under a plain comment", pendingIs: true, pendingHas: true, incoming: "generic", merge: true, wantLeader: true, wantSquad: "own"},
 		{name: "another squad's leader comment does not overwrite a member turn", pendingIs: false, pendingHas: true, incoming: "leader:other"},
