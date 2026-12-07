@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // TestParkedCommentStaysPendingAcrossClaimRetry pins the requeue half of the
@@ -62,6 +63,9 @@ func TestParkedCommentStaysPendingAcrossClaimRetry(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	req := withURLParam(newOwnerDaemonRequest(http.MethodPost, "/api/daemon/runtimes/"+fx.RuntimeID+"/tasks/claim", nil), "runtimeId", fx.RuntimeID)
+	// A daemon that does not advertise the capability gets the structured
+	// fields cleared, which would make the assertions below vacuous.
+	req.Header.Set("X-Client-Capabilities", protocol.DaemonCapabilityCoalescedCommentsV1)
 	testHandler.ClaimTaskByRuntime(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("ClaimTaskByRuntime: expected 200, got %d: %s", w.Code, w.Body.String())
@@ -70,6 +74,7 @@ func TestParkedCommentStaysPendingAcrossClaimRetry(t *testing.T) {
 		Task *struct {
 			ID                  string   `json:"id"`
 			CoalescedCommentIDs []string `json:"coalesced_comment_ids"`
+			DeliveredCommentIDs []string `json:"delivered_comment_ids"`
 		} `json:"task"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Task == nil {
@@ -78,8 +83,17 @@ func TestParkedCommentStaysPendingAcrossClaimRetry(t *testing.T) {
 	if resp.Task.ID != taskID {
 		t.Fatalf("claimed %s, want the requeued run %s", resp.Task.ID, taskID)
 	}
+	// The trigger rides in the trigger fields, so the structured coalesced list
+	// must not name it; the receipt must name the trigger and never the parked
+	// comment.
 	if slices.Contains(resp.Task.CoalescedCommentIDs, parkedID) {
 		t.Fatalf("the retry delivered the parked cross-squad comment: %v", resp.Task.CoalescedCommentIDs)
+	}
+	if !slices.Contains(resp.Task.DeliveredCommentIDs, triggerID) || slices.Contains(resp.Task.DeliveredCommentIDs, parkedID) {
+		t.Fatalf("claim response receipt = %v, want the trigger only", resp.Task.DeliveredCommentIDs)
+	}
+	if receipt := deliveredCommentIDsForTask(t, taskID); !slices.Contains(receipt, triggerID) || slices.Contains(receipt, parkedID) {
+		t.Fatalf("stored delivery receipt = %v, want the trigger only", receipt)
 	}
 
 	// It stays in the planned set, so completion reconciliation still replays it.
