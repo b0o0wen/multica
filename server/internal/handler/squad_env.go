@@ -215,6 +215,11 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		req.CustomEnv = map[string]string{}
 	}
 
+	// Resolve the runtime provider BEFORE the transaction: the Qoder gate
+	// reads it through the pool, and borrowing a second connection while this
+	// request holds one deadlocks a single-connection pool.
+	qoderProvider, _ := h.resolveAgentProvider(r, agent.WorkspaceID, agent.RuntimeID)
+
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		slog.Error("squad member env update: begin tx failed",
@@ -246,10 +251,26 @@ func (h *Handler) UpdateSquadMemberEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to read env")
 		return
 	}
+	// A **** that matches no stored variable cannot be resolved: it is a
+	// rename that kept the mask, or a new variable whose only value is the
+	// sentinel. Merging would drop that row, and because PUT replaces the map
+	// wholesale the stored key would go with its credential while the client
+	// reports success. Reject the whole write instead — nothing is written
+	// yet, so the stored map and the client's editor both stay intact.
+	for key, value := range req.CustomEnv {
+		if value != envSentinel {
+			continue
+		}
+		if _, stored := existing[key]; !stored {
+			writeError(w, http.StatusBadRequest, "masked value for a variable that is not stored; send its real value")
+			return
+		}
+	}
+
 	merged, audit := mergeAgentEnv(existing, req.CustomEnv)
 	// The member's env reaches the same process as the agent's own, so a
 	// runtime that refuses agent env overrides refuses these too.
-	if len(merged) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{customEnv: len(merged)}) {
+	if len(merged) > 0 && rejectQoderOverridesForProvider(w, qoderProvider, qoderOverrides{customEnv: len(merged)}) {
 		return
 	}
 
@@ -402,19 +423,44 @@ func (h *Handler) applySquadMemberEnv(ctx context.Context, squadID pgtype.UUID, 
 // runs on it with the member env; an agent from outside the squad is not a
 // member and gets nothing. An issue that never came from the squad is only
 // squad work while it is assigned to it.
-func (h *Handler) squadScopeForClaim(ctx context.Context, issue db.Issue) pgtype.UUID {
+func (h *Handler) squadScopeForClaim(ctx context.Context, issue db.Issue) (pgtype.UUID, error) {
 	if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" && issue.AssigneeID.Valid {
-		return issue.AssigneeID
+		return issue.AssigneeID, nil
 	}
 	if !issue.OriginType.Valid || issue.OriginType.String != "agent_create" || !issue.OriginID.Valid {
-		return pgtype.UUID{}
+		return pgtype.UUID{}, nil
 	}
 	origin, err := h.Queries.GetAgentTaskInWorkspace(ctx, db.GetAgentTaskInWorkspaceParams{
 		ID:          issue.OriginID,
 		WorkspaceID: issue.WorkspaceID,
 	})
-	if err != nil || !origin.IsLeaderTask || !origin.SquadID.Valid {
-		return pgtype.UUID{}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The creating run is gone, so the issue carries no squad scope.
+			return pgtype.UUID{}, nil
+		}
+		return pgtype.UUID{}, err
 	}
-	return origin.SquadID
+	if !origin.IsLeaderTask || !origin.SquadID.Valid {
+		return pgtype.UUID{}, nil
+	}
+	return origin.SquadID, nil
+}
+
+// quickCreateSquadForClaim resolves the squad a quick-create task was started
+// with. A squad that no longer exists is not an error — the run simply has no
+// squad context — but a read failure is: launching without the member env the
+// picker promised would start the agent on its global credentials.
+func (h *Handler) quickCreateSquadForClaim(ctx context.Context, workspaceID, squadID pgtype.UUID) (db.Squad, error) {
+	squad, err := h.Queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{
+		ID:          squadID,
+		WorkspaceID: workspaceID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Squad{}, nil
+		}
+		return db.Squad{}, err
+	}
+	return squad, nil
 }

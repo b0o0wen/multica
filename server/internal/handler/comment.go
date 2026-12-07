@@ -3631,14 +3631,21 @@ func (h *Handler) resolveMentionedAgentCommentTriggers(ctx context.Context, issu
 			}
 		}
 		trigger := commentAgentTrigger{Agent: agent, Source: commentTriggerSourceMentionAgent, Squad: squad, AlreadyPending: hasPending}
-		// Only a member of the delegating squad runs as one of its members. An
-		// agent the leader names from outside the squad stays a plain mention:
-		// it has no member row, so there is no member env to layer. The leader
-		// itself is not its own delegate.
-		if trigger.Squad == nil {
-			if delegated := resolveDelegatingSquad(); delegated != nil && agentUUID != delegated.LeaderID {
-				if memberSquadID, ok := h.squadOfLiveAgentMember(ctx, issue, delegated.ID, agentUUID); ok {
-					trigger.MemberSquadID = memberSquadID
+		// A verified delegation outranks the issue's assignment. When another
+		// squad's leader run names one of its own agent members, that run
+		// executes as a member of THAT squad even when the agent also leads the
+		// squad the issue is assigned to: the queued row, the in-flight bind and
+		// the claim would otherwise all carry the assigned squad and inject its
+		// member env instead. An agent the leader names from outside its squad
+		// keeps whatever role the issue gives it, and the leader is never its
+		// own delegate.
+		if delegated := resolveDelegatingSquad(); delegated != nil && agentUUID != delegated.LeaderID {
+			if memberSquadID, ok := h.squadOfLiveAgentMember(ctx, issue, delegated.ID, agentUUID); ok {
+				trigger = commentAgentTrigger{
+					Agent:          agent,
+					Source:         commentTriggerSourceMentionAgent,
+					MemberSquadID:  memberSquadID,
+					AlreadyPending: hasPending,
 				}
 			}
 		}

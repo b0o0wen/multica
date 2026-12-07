@@ -242,7 +242,19 @@ func (h *Handler) storedQoderOverrides(agent db.Agent) (qoderOverrides, error) {
 // Qoder and o would leave it with settings the bridge refuses at run time.
 func (h *Handler) rejectQoderOverrides(w http.ResponseWriter, r *http.Request, agent db.Agent, o qoderOverrides) bool {
 	provider, ok := h.resolveAgentProvider(r, agent.WorkspaceID, agent.RuntimeID)
-	if !ok || provider != "qoder_cloud" {
+	if !ok {
+		return false
+	}
+	return rejectQoderOverridesForProvider(w, provider, o)
+}
+
+// rejectQoderOverridesForProvider is rejectQoderOverrides with the runtime
+// provider already resolved. A caller that holds a transaction connection must
+// use this: resolving the provider through h.Queries would borrow a second
+// connection from the same pool while the first is still held, which
+// deadlocks a single-connection pool and stalls under saturation.
+func rejectQoderOverridesForProvider(w http.ResponseWriter, provider string, o qoderOverrides) bool {
+	if provider != "qoder_cloud" {
 		return false
 	}
 	if err := o.validate(); err != nil {

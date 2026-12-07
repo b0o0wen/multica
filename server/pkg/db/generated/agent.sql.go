@@ -9500,7 +9500,19 @@ SET coalesced_comment_ids = (
         SELECT COALESCE(array_agg(DISTINCT e), '{}')
         FROM unnest(array_append(coalesced_comment_ids, $1::uuid)) AS e
         WHERE e IS NOT NULL
-    )
+    ),
+    context = jsonb_set(
+        COALESCE(context, '{}'::jsonb),
+        '{reconcile_only_comment_ids}',
+        (
+            SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
+            FROM (
+                SELECT jsonb_array_elements(COALESCE(context->'reconcile_only_comment_ids', '[]'::jsonb)) AS elem
+                UNION ALL
+                SELECT to_jsonb($1::text)
+            ) parked
+        ),
+        true)
 WHERE id = (
     SELECT t.id FROM agent_task_queue t
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $2
@@ -9553,6 +9565,10 @@ type RegisterPlannedCommentForActiveTaskRow struct {
 // could execute under the first member's identity/connected-apps (MUL-4302).
 // Only claim-receipt statuses (already-built delivered set) are safe planned-id
 // targets.
+// Parked ids are also recorded in context.reconcile_only_comment_ids. A claim
+// that fails and returns the row to the queue must not deliver them on the
+// retry: they were registered against a turn whose squad scope they do not
+// share, and delivering them there would execute them under the wrong squad.
 // Recheck status on the UPDATE target after a concurrent row-lock wait. The
 // subquery can see an active snapshot while completion commits; appending to
 // that completed row would be too late for its completion replay to see it.
