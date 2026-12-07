@@ -367,6 +367,7 @@
       "hide_value_aria": "값 숨기기",
       "remove_aria": "변수 제거",
       "duplicate_keys_toast": "중복된 환경 변수 키가 있습니다",
+       "masked_new_key_hint": "이름을 바꾼 변수에는 새 값이 필요합니다. 저장된 값은 표시되지 않습니다.",
       "saved_toast": "환경 변수를 저장했습니다",
       "save_failed_toast": "환경 변수를 저장하지 못했습니다",
       "not_revealed_title_other": "변수 {{count}}개 설정됨",

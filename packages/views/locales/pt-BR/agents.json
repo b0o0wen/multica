@@ -528,6 +528,7 @@
       "hide_value_aria": "Ocultar valor",
       "remove_aria": "Remover variável",
       "duplicate_keys_toast": "Chaves de variável de ambiente duplicadas",
+       "masked_new_key_hint": "Uma variável renomeada precisa de um novo valor: os valores salvos não são exibidos.",
       "saved_toast": "Variáveis de ambiente salvas",
       "save_failed_toast": "Falha ao salvar variáveis de ambiente",
       "not_revealed_title_one": "{{count}} variável configurada",

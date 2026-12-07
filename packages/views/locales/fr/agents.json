@@ -528,6 +528,7 @@
       "hide_value_aria": "Masquer la valeur",
       "remove_aria": "Supprimer la variable",
       "duplicate_keys_toast": "Clés de variables d'environnement en double",
+       "masked_new_key_hint": "Une variable renommée doit recevoir une nouvelle valeur : les valeurs enregistrées ne sont pas affichées.",
       "saved_toast": "Variables d'environnement enregistrées",
       "save_failed_toast": "Échec de l'enregistrement des variables d'environnement",
       "not_revealed_title_one": "{{count}} variable configurée",

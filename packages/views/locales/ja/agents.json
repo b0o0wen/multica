@@ -367,6 +367,7 @@
       "hide_value_aria": "値を非表示",
       "remove_aria": "変数を削除",
       "duplicate_keys_toast": "環境変数のキーが重複しています",
+       "masked_new_key_hint": "名前を変更した変数には新しい値が必要です。保存済みの値は表示されません。",
       "saved_toast": "環境変数を保存しました",
       "save_failed_toast": "環境変数を保存できませんでした",
       "not_revealed_title_other": "変数 {{count}} 件を設定済み",

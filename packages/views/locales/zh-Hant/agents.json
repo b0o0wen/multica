@@ -508,6 +508,7 @@
       "hide_value_aria": "隱藏值",
       "remove_aria": "移除變數",
       "duplicate_keys_toast": "環境變數 key 重複",
+       "masked_new_key_hint": "改名的變數需要填寫新值——已儲存的值不會顯示。",
       "saved_toast": "已儲存環境變數",
       "save_failed_toast": "儲存環境變數失敗",
       "not_revealed_title_other": "已配置 {{count}} 個變數",

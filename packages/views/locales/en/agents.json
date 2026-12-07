@@ -528,6 +528,7 @@
       "hide_value_aria": "Hide value",
       "remove_aria": "Remove variable",
       "duplicate_keys_toast": "Duplicate environment variable keys",
+       "masked_new_key_hint": "A renamed variable needs a new value — stored values are never shown.",
       "saved_toast": "Environment variables saved",
       "save_failed_toast": "Failed to save environment variables",
       "not_revealed_title_one": "{{count}} variable configured",

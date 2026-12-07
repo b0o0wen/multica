@@ -156,6 +156,26 @@ describe("SquadMemberEnvDialog", () => {
     expect(screen.queryByText(/Injected into the agent process at launch/)).not.toBeInTheDocument();
   });
 
+  it("requires a real value when a masked variable is renamed", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    const keyInput = screen.getByPlaceholderText("KEY");
+    await user.clear(keyInput);
+    await user.type(keyInput, "RENAMED");
+
+    expect(
+      screen.getByText("A renamed variable needs a new value — stored values are never shown."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+
+    const valueInput = screen.getByPlaceholderText("value");
+    await user.clear(valueInput);
+    await user.type(valueInput, "fresh");
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled();
+  });
+
   it("says stored values are never shown", () => {
     renderDialog();
     expect(

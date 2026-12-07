@@ -46,6 +46,10 @@ export interface EnvVarEditorSource {
 
 let nextEnvId = 0;
 
+// What a masked read returns in place of a stored value. It only means "keep
+// what is stored" for a variable that IS stored.
+const MASKED_VALUE = "****";
+
 interface EnvEntry {
   id: number;
   key: string;
@@ -136,6 +140,19 @@ export function EnvVarEditor({
   // would report a clean tab while the textarea still holds the user's work —
   // and the parent's discard guard would let a tab switch drop it silently.
   const hasUnsavedWork = dirty || (bulkEditing && bulkError !== null);
+
+  // A masked value under a name that is not stored cannot be resolved: the
+  // server drops the row, and because a save replaces the whole map the stored
+  // key would go with its credential. Such a row is a rename (or a brand-new
+  // variable) that still needs a real value — in row mode and in bulk mode
+  // alike, since bulk edits write straight through to these entries.
+  const maskedNewKeys = revealed
+    ? revealed.filter(
+        (entry) =>
+          entry.value === MASKED_VALUE &&
+          !Object.prototype.hasOwnProperty.call(originalMap, entry.key.trim()),
+      )
+    : [];
 
   useEffect(() => {
     onDirtyChange?.(hasUnsavedWork);
@@ -297,6 +314,10 @@ export function EnvVarEditor({
     const uniqueKeys = new Set(keys);
     if (uniqueKeys.size < keys.length) {
       toast.error(t(($) => $.tab_body.env.duplicate_keys_toast));
+      return;
+    }
+    if (maskedNewKeys.length > 0) {
+      toast.error(t(($) => $.tab_body.env.masked_new_key_hint));
       return;
     }
 
@@ -512,6 +533,11 @@ export function EnvVarEditor({
       )}
 
       <div className="flex items-center justify-end gap-3">
+        {maskedNewKeys.length > 0 && (
+          <span className="text-caption text-destructive">
+            {t(($) => $.tab_body.env.masked_new_key_hint)}
+          </span>
+        )}
         {hasUnsavedWork && (
           <span className="text-caption text-muted-foreground">
             {t(($) => $.tab_body.common.unsaved_changes)}
@@ -519,7 +545,7 @@ export function EnvVarEditor({
         )}
         <Button
           onClick={handleSave}
-          disabled={!dirty || saving || bulkError !== null}
+          disabled={!dirty || saving || bulkError !== null || maskedNewKeys.length > 0}
           size="sm"
         >
           {saving ? (
