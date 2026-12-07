@@ -44,7 +44,7 @@ Member variables are applied only while the agent runs for that squad:
 
 When a name clashes, the member variable overrides the agent's own. The restrictions on variable names are the same as for agent environment variables.
 
-Values follow the agent's rules: only a workspace `owner` or `admin`, or the agent's owner who also manages the squad, can reveal and edit them. Every reveal and change leaves an audit record, and agents cannot read or change them. Archiving a squad retires its member variables; the agents' own variables are not affected.
+Values follow the agent's rules: only a workspace `owner` or `admin`, or the agent's owner who also manages the squad, can edit them, and agents cannot read or change them. Stored values are never shown: the editor lists the variable names and keeps every value you do not replace, and every read and change leaves an audit record. Archiving a squad retires its member variables; the agents' own variables are not affected.
 
 ## Execution flow after assignment
 

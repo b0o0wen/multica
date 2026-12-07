@@ -44,7 +44,7 @@ Les variables d'un membre ne s'appliquent que pendant que l'agent s'exécute pou
 
 En cas de conflit de nom, la variable du membre remplace celle de l'agent. Les restrictions sur les noms de variables sont les mêmes que pour les variables d'environnement des agents.
 
-Les valeurs suivent les règles des agents : seuls un `owner` ou `admin` de l'espace de travail, ou le propriétaire de l'agent qui gère aussi le squad, peuvent les afficher et les modifier. Chaque affichage et chaque modification laisse une trace d'audit, et les agents ne peuvent ni les lire ni les modifier. Archiver un squad retire ses variables de membre ; les variables propres aux agents ne sont pas affectées.
+Les valeurs suivent les règles des agents : seuls un `owner` ou `admin` de l'espace de travail, ou le propriétaire de l'agent qui gère aussi le squad, peuvent les modifier, et les agents ne peuvent ni les lire ni les modifier. Les valeurs enregistrées ne sont jamais affichées : l'éditeur liste les noms des variables et conserve chaque valeur que vous ne remplacez pas. Chaque lecture et chaque modification laisse une trace d'audit. Archiver un squad retire ses variables de membre ; les variables propres aux agents ne sont pas affectées.
 
 ## Déroulement de l'exécution après l'assignation
 

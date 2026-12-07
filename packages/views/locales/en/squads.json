@@ -47,6 +47,7 @@
     "title": "Environment variables",
     "description": "Injected into {{name}} when it runs as a member of this squad.",
     "scope_hint": "Same-named variables override the agent's own. Runs outside this squad are not affected.",
+    "masked_hint": "Stored values are never shown. Leave **** to keep one, or type a new value to replace it.",
     "close": "Done",
     "discard_title": "Discard unsaved changes?",
     "discard_description": "Closing this dialog discards the variables you changed.",

@@ -27,8 +27,13 @@ import { EnvVarEditor, type EnvVarEditorSource } from "../../agents/components/t
 
 // Edits one squad member's own environment variables through the shared env
 // editor. The member row carries only a key count, so nothing is fetched
-// until the user reveals inside the editor — each reveal is audited
-// server-side.
+// until the user opens the editor — each read is audited server-side — and
+// the endpoint never serves a value: existing variables come back masked, so
+// the editor can add, replace and remove them without ever holding a secret.
+//
+// The dialog is bound to the squadId / member it was mounted with: both are
+// the submit target, so a parent that keeps it mounted across a route change
+// cannot redirect a save to another squad.
 export function SquadMemberEnvDialog({
   squadId,
   member,
@@ -48,17 +53,23 @@ export function SquadMemberEnvDialog({
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
+  // The submit target is frozen at mount. A parent that keeps this dialog
+  // mounted across a route change must not be able to redirect a save to
+  // another squad or member, and the editor's own state belongs to this
+  // member alone.
+  const [target] = useState(() => ({ squadId, member }));
+
   const source = useMemo<EnvVarEditorSource>(
     () => ({
-      keyCount: member.custom_env_key_count ?? 0,
+      keyCount: target.member.custom_env_key_count ?? 0,
       reveal: async () =>
-        (await api.getSquadMemberEnv(squadId, member.member_id)).custom_env,
+        (await api.getSquadMemberEnv(target.squadId, target.member.member_id)).custom_env,
       save: async (env) =>
-        (await api.updateSquadMemberEnv(squadId, member.member_id, {
+        (await api.updateSquadMemberEnv(target.squadId, target.member.member_id, {
           custom_env: env,
         })).custom_env,
     }),
-    [squadId, member.member_id, member.custom_env_key_count],
+    [target],
   );
 
   // A dirty editor is only left through the discard confirmation, so closing
@@ -81,6 +92,10 @@ export function SquadMemberEnvDialog({
               {t(($) => $.member_env_dialog.description, { name: memberName })}
             </DialogDescription>
           </DialogHeader>
+
+          <p className="text-caption text-muted-foreground">
+            {t(($) => $.member_env_dialog.masked_hint)}
+          </p>
 
           <EnvVarEditor
             source={source}

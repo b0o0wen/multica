@@ -47,6 +47,7 @@
     "title": "Variáveis de ambiente",
     "description": "Injetadas quando {{name}} executa como membro deste squad.",
     "scope_hint": "Variáveis com o mesmo nome têm precedência sobre as do agente. Execuções fora deste squad não são afetadas.",
+    "masked_hint": "Os valores salvos não são exibidos. Mantenha **** para preservá-los ou digite um novo valor para substituí-los.",
     "close": "Concluído",
     "discard_title": "Descartar alterações não salvas?",
     "discard_description": "Fechar esta caixa de diálogo descarta as variáveis que você modificou.",

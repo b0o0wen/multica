@@ -47,6 +47,7 @@
     "title": "Variables d'environnement",
     "description": "Ces variables sont injectées lorsque « {{name}} » s'exécute comme membre de ce squad.",
     "scope_hint": "Les variables de même nom remplacent celles de l'agent. Les exécutions en dehors de ce squad ne sont pas concernées.",
+    "masked_hint": "Les valeurs enregistrées ne sont pas affichées. Laissez **** pour les conserver, saisissez une nouvelle valeur pour les remplacer.",
     "close": "Terminé",
     "discard_title": "Abandonner les modifications non enregistrées ?",
     "discard_description": "Fermer cette boîte de dialogue abandonne les variables que vous avez modifiées.",

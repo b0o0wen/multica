@@ -60,7 +60,7 @@ describe("SquadMemberEnvDialog", () => {
     getSquadMemberEnv.mockResolvedValue({
       squad_id: "squad-1",
       member_id: "agent-1",
-      custom_env: { API_KEY: "secret value" },
+      custom_env: { API_KEY: "****" },
     });
     updateSquadMemberEnv.mockImplementation(async (_squadId: string, _memberId: string, data: {
       custom_env: Record<string, string>;
@@ -77,7 +77,7 @@ describe("SquadMemberEnvDialog", () => {
     await reveal(user);
     expect(getSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1");
     expect(screen.getByPlaceholderText("KEY")).toHaveValue("API_KEY");
-    expect(screen.getByPlaceholderText("value")).toHaveValue("secret value");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("****");
     expect(screen.getByPlaceholderText("value")).toHaveAttribute("type", "password");
   });
 
@@ -92,7 +92,7 @@ describe("SquadMemberEnvDialog", () => {
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
-      custom_env: { API_KEY: "secret value", BASE_URL: "https://example.com" },
+      custom_env: { API_KEY: "****", BASE_URL: "https://example.com" },
     }));
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
@@ -118,7 +118,7 @@ describe("SquadMemberEnvDialog", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     await user.click(await screen.findByRole("button", { name: "Keep editing" }));
-    expect(screen.getByPlaceholderText("value")).toHaveValue("secret value-rotated");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("****-rotated");
 
     await user.click(screen.getByRole("button", { name: /^done$/i }));
     await user.click(await screen.findByRole("button", { name: /^discard$/i }));
@@ -137,7 +137,7 @@ describe("SquadMemberEnvDialog", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith(
       "only the agent owner or a workspace owner/admin can manage this agent's env",
     ));
-    expect(screen.getByPlaceholderText("value")).toHaveValue("secret value-rotated");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("****-rotated");
     expect(onSaved).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -154,5 +154,42 @@ describe("SquadMemberEnvDialog", () => {
     // The agent tab's generic wording would restate what the dialog already
     // says about this squad.
     expect(screen.queryByText(/Injected into the agent process at launch/)).not.toBeInTheDocument();
+  });
+
+  it("says stored values are never shown", () => {
+    renderDialog();
+    expect(
+      screen.getByText("Stored values are never shown. Leave **** to keep one, or type a new value to replace it."),
+    ).toBeInTheDocument();
+  });
+
+  it("saves to the squad and member it was opened for, even when the props change", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const other: SquadMember = { ...member, id: "row-2", squad_id: "squad-2", member_id: "agent-2" };
+    const { rerender } = render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <SquadMemberEnvDialog squadId="squad-1" member={member} memberName="Reviewer" onClose={onClose} onSaved={onSaved} />
+      </I18nProvider>,
+    );
+    // The same desktop tab navigates to another squad while the dialog stays
+    // mounted: the submit target must not follow it.
+    rerender(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <SquadMemberEnvDialog squadId="squad-2" member={other} memberName="Other" onClose={onClose} onSaved={onSaved} />
+      </I18nProvider>,
+    );
+
+    await reveal(user);
+    expect(getSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1");
+    await user.click(screen.getByRole("button", { name: /^add$/i }));
+    await user.type(screen.getAllByPlaceholderText("KEY")[1]!, "BASE_URL");
+    await user.type(screen.getAllByPlaceholderText("value")[1]!, "https://example.com");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "****", BASE_URL: "https://example.com" },
+    }));
   });
 });

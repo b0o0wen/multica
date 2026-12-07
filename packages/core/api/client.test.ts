@@ -3619,12 +3619,12 @@ describe("ApiClient squad member env", () => {
     expect(await client.listSquadMembers("squad-1")).toEqual([]);
   });
 
-  it("reveals through the dedicated member env endpoint", async () => {
+  it("reads the masked map through the dedicated member env endpoint", async () => {
     const { client, fetchMock } = respond({
-      squad_id: "squad-1", member_id: "agent-1", custom_env: { API_KEY: "value" },
+      squad_id: "squad-1", member_id: "agent-1", custom_env: { API_KEY: "****" },
     });
     const env = await client.getSquadMemberEnv("squad-1", "agent-1");
-    expect(env.custom_env).toEqual({ API_KEY: "value" });
+    expect(env.custom_env).toEqual({ API_KEY: "****" });
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.example.test/api/squads/squad-1/members/agent-1/env");
   });
 
@@ -3633,14 +3633,14 @@ describe("ApiClient squad member env", () => {
     await expect(client.getSquadMemberEnv("squad-1", "agent-1")).rejects.toThrow(/malformed env response/);
   });
 
-  it("PUTs the replacement map and returns what the server accepted", async () => {
+  it("PUTs the replacement map and returns the masked map the server stored", async () => {
     const { client, fetchMock } = respond({
-      squad_id: "squad-1", member_id: "agent-1", custom_env: { KEEP: "kept", NEW: "fresh" },
+      squad_id: "squad-1", member_id: "agent-1", custom_env: { KEEP: "****", NEW: "****" },
     });
     const env = await client.updateSquadMemberEnv("squad-1", "agent-1", {
       custom_env: { KEEP: "****", NEW: "fresh" },
     });
-    expect(env.custom_env).toEqual({ KEEP: "kept", NEW: "fresh" });
+    expect(env.custom_env).toEqual({ KEEP: "****", NEW: "****" });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe("https://api.example.test/api/squads/squad-1/members/agent-1/env");
     expect(init?.method).toBe("PUT");

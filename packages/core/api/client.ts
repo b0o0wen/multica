@@ -934,13 +934,15 @@ function skillFromImportResult(raw: unknown, endpoint: string): Skill {
 
 // A squad member env body that is not a string map must fail the call rather
 // than read as an empty map: an empty editor would let the next Save wipe the
-// stored values. parseWithFallback already logged the issues and the payload.
+// stored values. The response is validated with redactPayload, so a
+// structural failure logs the endpoint, the field names and the issue types —
+// never the body.
 function requireSquadMemberEnv(raw: unknown, endpoint: string): SquadMemberEnvResponse {
   const env = parseWithFallback<SquadMemberEnvResponse | null>(
     raw,
     SquadMemberEnvSchema,
     null,
-    { endpoint },
+    { endpoint, redactPayload: true },
   );
   if (!env) {
     throw new Error(`${endpoint} returned a malformed env response`);

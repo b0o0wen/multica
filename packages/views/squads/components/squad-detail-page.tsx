@@ -188,7 +188,16 @@ export function SquadDetailPage() {
 
   const [showAddMember, setShowAddMember] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const [envMember, setEnvMember] = useState<SquadMember | null>(null);
+  // The member env dialog edits one member of ONE squad, so it is bound to
+  // the squad and member it was opened for: the same desktop tab switching to
+  // another squad's cached detail must never save the previous squad's
+  // variables into the new one, and leaving this squad's detail drops it.
+  const [envTarget, setEnvTarget] = useState<{
+    squadId: string;
+    member: SquadMember;
+    memberName: string;
+  } | null>(null);
+  useEffect(() => { setEnvTarget(null); }, [squadId]);
   // TitleEditor takes its text at mount, so remounting is how a rejected or
   // emptied name goes back to the saved one.
   const [nameResetToken, setNameResetToken] = useState(0);
@@ -478,7 +487,11 @@ export function SquadDetailPage() {
           onRemoveMember={(m) => removeMemberMut.mutate(m)}
           onUpdateRole={async (m, role) => { await updateRoleMut.mutateAsync({ member: m, role }); }}
           canManageMemberEnv={canManageMemberEnv}
-          onEditMemberEnv={setEnvMember}
+          onEditMemberEnv={(m) => setEnvTarget({
+            squadId,
+            member: m,
+            memberName: getEntityName("agent", m.member_id),
+          })}
           setLeaderPending={setLeaderMut.isPending}
         />
 
@@ -504,12 +517,13 @@ export function SquadDetailPage() {
         />
       </div>
 
-      {envMember && (
+      {envTarget && envTarget.squadId === squadId && (
         <SquadMemberEnvDialog
-          squadId={squadId}
-          member={envMember}
-          memberName={getEntityName("agent", envMember.member_id)}
-          onClose={() => setEnvMember(null)}
+          key={`${envTarget.squadId}:${envTarget.member.member_id}`}
+          squadId={envTarget.squadId}
+          member={envTarget.member}
+          memberName={envTarget.memberName}
+          onClose={() => setEnvTarget(null)}
           onSaved={() => { void refetchMembers(); }}
         />
       )}

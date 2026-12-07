@@ -1,6 +1,6 @@
 import type React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Issue, Squad, SquadMember, SquadMemberStatus } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
@@ -189,21 +189,29 @@ function seed(squad: Squad | undefined = SQUAD, extra: Record<string, QueryResul
   };
 }
 
-function renderPage(search = "") {
-  const adapter: NavigationAdapter = {
+function adapterFor(pathname = "/acme/squads/sq-1", search = ""): NavigationAdapter {
+  return {
     push: vi.fn(),
     replace: vi.fn(),
     back: vi.fn(),
-    pathname: "/acme/squads/sq-1",
+    pathname,
     searchParams: new URLSearchParams(search),
     hash: "",
     getShareableUrl: (path) => `https://multica.test${path}`,
   };
-  renderWithI18n(
+}
+
+function renderPageWith(adapter: NavigationAdapter) {
+  return renderWithI18n(
     <NavigationProvider value={adapter}>
       <SquadDetailPage />
     </NavigationProvider>,
   );
+}
+
+function renderPage(search = "") {
+  const adapter = adapterFor("/acme/squads/sq-1", search);
+  renderPageWith(adapter);
   return adapter;
 }
 
@@ -526,5 +534,35 @@ describe("SquadDetailPage member env", () => {
 
     expect(await screen.findByText("Injected into Kappa when it runs as a member of this squad.")).toBeInTheDocument();
     expect(screen.getByText("No environment variables configured.")).toBeInTheDocument();
+  });
+
+  it("drops an open member env dialog when the route moves to another squad", async () => {
+    seed(SQUAD, { agents: { data: [foreignAgent, ownedAgent] } });
+    const user = userEvent.setup();
+    const { rerender } = renderPageWith(adapterFor());
+
+    await user.click(rowMenu("Kappa"));
+    await user.click(await screen.findByRole("menuitem", { name: "Environment variables" }));
+    expect(await screen.findByText("Injected into Kappa when it runs as a member of this squad.")).toBeInTheDocument();
+
+    // The same desktop tab switches to another squad's already cached detail
+    // page. The dialog must not survive with the previous squad's member and
+    // form, or its next Save would write there.
+    const nextSquad = { ...SQUAD, id: "sq-2", name: "Night Shift" };
+    seed(SQUAD, {
+      agents: { data: [foreignAgent, ownedAgent] },
+      "squads/sq-2": { data: nextSquad },
+      "squads/sq-2/members": { data: MEMBERS },
+      "squads/sq-2/recent-issues": { data: { issues: [], total: 0 } },
+    });
+    rerender(
+      <NavigationProvider value={adapterFor("/acme/squads/sq-2")}>
+        <SquadDetailPage />
+      </NavigationProvider>,
+    );
+
+    await waitFor(() => expect(
+      screen.queryByText("Injected into Kappa when it runs as a member of this squad."),
+    ).toBeNull());
   });
 });

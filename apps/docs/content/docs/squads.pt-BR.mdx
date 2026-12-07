@@ -44,7 +44,7 @@ As variáveis de um membro só são aplicadas enquanto o agente executa para ess
 
 Em caso de conflito de nome, a variável do membro sobrepõe a do agente. As restrições de nomes de variáveis são as mesmas das variáveis de ambiente dos agentes.
 
-Os valores seguem as regras dos agentes: apenas um `owner` ou `admin` do espaço de trabalho, ou o dono do agente que também gerencia o squad, pode revelá-los e editá-los. Cada revelação e alteração deixa um registro de auditoria, e os agentes não podem lê-los nem alterá-los. Arquivar um squad desativa suas variáveis de membro; as variáveis próprias dos agentes não são afetadas.
+Os valores seguem as regras dos agentes: apenas um `owner` ou `admin` do espaço de trabalho, ou o dono do agente que também gerencia o squad, pode editá-los, e os agentes não podem lê-los nem alterá-los. Os valores salvos nunca são exibidos: o editor lista os nomes das variáveis e mantém cada valor que você não substitui. Cada leitura e alteração deixa um registro de auditoria. Arquivar um squad desativa suas variáveis de membro; as variáveis próprias dos agentes não são afetadas.
 
 ## Fluxo de execução após a atribuição
 
