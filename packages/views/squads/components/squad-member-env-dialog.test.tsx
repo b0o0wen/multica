@@ -77,8 +77,11 @@ describe("SquadMemberEnvDialog", () => {
     await reveal(user);
     expect(getSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1");
     expect(screen.getByPlaceholderText("KEY")).toHaveValue("API_KEY");
-    expect(screen.getByPlaceholderText("value")).toHaveValue("****");
-    expect(screen.getByPlaceholderText("value")).toHaveAttribute("type", "password");
+    // The mask is a placeholder, not text in the field, so nothing of it can be
+    // typed into or extended.
+    const maskedInput = screen.getByPlaceholderText("****");
+    expect(maskedInput).toHaveValue("");
+    expect(maskedInput).toHaveAttribute("type", "password");
   });
 
   it("saves through the member env endpoint and tells the owner to refresh", async () => {
@@ -88,7 +91,7 @@ describe("SquadMemberEnvDialog", () => {
 
     await user.click(screen.getByRole("button", { name: /^add$/i }));
     await user.type(screen.getAllByPlaceholderText("KEY")[1]!, "BASE_URL");
-    await user.type(screen.getAllByPlaceholderText("value")[1]!, "https://example.com");
+    await user.type(screen.getByPlaceholderText("value"), "https://example.com");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
@@ -112,7 +115,7 @@ describe("SquadMemberEnvDialog", () => {
     const user = userEvent.setup();
     const { onClose } = renderDialog();
     await reveal(user);
-    await user.type(screen.getByPlaceholderText("value"), "-rotated");
+    await user.type(screen.getByPlaceholderText("****"), "-rotated");
 
     await user.click(screen.getByRole("button", { name: /^done$/i }));
 
@@ -130,7 +133,7 @@ describe("SquadMemberEnvDialog", () => {
     updateSquadMemberEnv.mockRejectedValue(new Error("only the agent owner or a workspace owner/admin can manage this agent's env"));
     const { onSaved, onClose } = renderDialog();
     await reveal(user);
-    await user.type(screen.getByPlaceholderText("value"), "-rotated");
+    await user.type(screen.getByPlaceholderText("****"), "-rotated");
 
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
@@ -147,7 +150,7 @@ describe("SquadMemberEnvDialog", () => {
     renderDialog();
     await reveal(user);
 
-    await user.type(screen.getByPlaceholderText("value"), "-rotated");
+    await user.type(screen.getByPlaceholderText("****"), "-rotated");
     expect(screen.getByPlaceholderText("value")).toHaveValue("-rotated");
 
     await user.click(screen.getByRole("button", { name: /^save$/i }));
@@ -161,7 +164,7 @@ describe("SquadMemberEnvDialog", () => {
     renderDialog();
     await reveal(user);
 
-    const valueInput = screen.getByPlaceholderText("value");
+    const valueInput = screen.getByPlaceholderText("****");
     await user.click(valueInput);
     await user.paste("pasted-secret");
     expect(valueInput).toHaveValue("pasted-secret");
@@ -172,7 +175,7 @@ describe("SquadMemberEnvDialog", () => {
     }));
   });
 
-  it("treats a bulk line that extends the mask as a replacement", async () => {
+  it("submits a bulk line that extends the mask exactly as written", async () => {
     const user = userEvent.setup();
     renderDialog();
     await reveal(user);
@@ -184,7 +187,87 @@ describe("SquadMemberEnvDialog", () => {
 
     await user.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
-      custom_env: { API_KEY: "-rotated" },
+      custom_env: { API_KEY: "****-rotated" },
+    }));
+  });
+
+  it("keeps every asterisk when the cursor sits inside a value that contains them", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    await user.click(screen.getByRole("button", { name: /^add$/i }));
+    await user.type(screen.getAllByPlaceholderText("KEY")[1]!, "TOKEN");
+    const valueInput = screen.getByPlaceholderText("value");
+    await user.type(valueInput, "A****B");
+    // The row holds no mask, so typing between the asterisks must not strip
+    // any of them.
+    await user.type(valueInput, "X", {
+      initialSelectionStart: 3,
+      initialSelectionEnd: 3,
+    });
+    expect(valueInput).toHaveValue("A**X**B");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "****", TOKEN: "A**X**B" },
+    }));
+  });
+
+  it("keeps the unselected asterisks when part of a value is replaced", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    await user.click(screen.getByRole("button", { name: /^add$/i }));
+    await user.type(screen.getAllByPlaceholderText("KEY")[1]!, "TOKEN");
+    const valueInput = screen.getByPlaceholderText("value");
+    await user.type(valueInput, "A****B");
+    // Replace only the middle two asterisks.
+    await user.type(valueInput, "X", {
+      initialSelectionStart: 2,
+      initialSelectionEnd: 4,
+    });
+    expect(valueInput).toHaveValue("A*X*B");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "****", TOKEN: "A*X*B" },
+    }));
+  });
+
+  it("submits a value pasted over a masked row verbatim, asterisks included", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    const maskedInput = screen.getByPlaceholderText(
+      "****",
+    ) as HTMLInputElement;
+    await user.click(maskedInput);
+    maskedInput.setSelectionRange(0, maskedInput.value.length);
+    await user.paste("A****B");
+    expect(maskedInput).toHaveValue("A****B");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "A****B" },
+    }));
+  });
+
+  it("keeps an untouched mask and submits other bulk values verbatim", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    await user.click(screen.getByRole("button", { name: /bulk edit/i }));
+    const textarea = screen.getByRole("textbox", { name: /bulk edit/i });
+    await user.clear(textarea);
+    await user.type(textarea, "API_KEY=****\nTOKEN=A****B");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "****", TOKEN: "A****B" },
     }));
   });
 
@@ -216,8 +299,7 @@ describe("SquadMemberEnvDialog", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
 
-    const valueInput = screen.getByPlaceholderText("value");
-    await user.clear(valueInput);
+    const valueInput = screen.getByPlaceholderText("****");
     await user.type(valueInput, "fresh");
     expect(screen.getByRole("button", { name: /^save$/i })).toBeEnabled();
   });
@@ -251,7 +333,7 @@ describe("SquadMemberEnvDialog", () => {
     expect(getSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1");
     await user.click(screen.getByRole("button", { name: /^add$/i }));
     await user.type(screen.getAllByPlaceholderText("KEY")[1]!, "BASE_URL");
-    await user.type(screen.getAllByPlaceholderText("value")[1]!, "https://example.com");
+    await user.type(screen.getByPlaceholderText("value"), "https://example.com");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {

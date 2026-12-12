@@ -53,35 +53,53 @@ const MASKED_VALUE = "****";
 interface EnvEntry {
   id: number;
   key: string;
+  // What the user typed. A row that still stands for a stored value holds ""
+  // here, never the mask: the mask is a placeholder on screen, not text in the
+  // input. So nothing the user types can extend it, and no asterisk the user
+  // typed is ever removed from a value.
   value: string;
   visible: boolean;
-  // True while the row still shows the mask a read returned for a stored
-  // value. The first edit replaces that placeholder instead of extending it.
+  // True while the row still stands for a stored value that a read returned
+  // masked. Only such an untouched row submits the mask, which is what tells
+  // the server to keep what is stored.
   masked: boolean;
 }
 
-// applyMaskedEdit resolves one edit of a row that may still hold the mask.
-// "****" means "keep what is stored" and is never a value, so the first edit
-// drops it: appending to it would submit "****-rotated" as the new value.
-// An untouched row keeps the mask, which is what preserves the stored value
-// on save.
-function applyMaskedEdit(
-  masked: boolean,
-  next: string,
-): Pick<EnvEntry, "value" | "masked"> {
-  if (!masked) return { value: next, masked: false };
-  if (next === MASKED_VALUE) return { value: next, masked: true };
-  return { value: next.replace(MASKED_VALUE, ""), masked: false };
+// maskedKeysOf lists the keys whose stored value came back masked — the keys a
+// line reading exactly "****" still means "keep" for.
+function maskedKeysOf(original: Record<string, string>): Set<string> {
+  return new Set(
+    Object.entries(original)
+      .filter(([, value]) => value === MASKED_VALUE)
+      .map(([key]) => key),
+  );
+}
+
+// assignmentToEntry turns one parsed KEY=VALUE line into a row. A line that
+// still reads exactly the mask for a stored key keeps that value; every other
+// value is the user's own text and is submitted exactly as written, asterisks
+// included.
+function assignmentToEntry(
+  key: string,
+  value: string,
+  maskedKeys: Set<string>,
+  id: number,
+): EnvEntry {
+  const masked = maskedKeys.has(key) && value === MASKED_VALUE;
+  return { id, key, value: masked ? "" : value, visible: false, masked };
 }
 
 function envMapToEntries(env: Record<string, string>): EnvEntry[] {
-  const entries = Object.entries(env).map(([key, value]) => ({
-    id: nextEnvId++,
-    key,
-    value,
-    visible: false,
-    masked: value === MASKED_VALUE,
-  }));
+  const entries = Object.entries(env).map(([key, value]) => {
+    const masked = value === MASKED_VALUE;
+    return {
+      id: nextEnvId++,
+      key,
+      value: masked ? "" : value,
+      visible: false,
+      masked,
+    };
+  });
 
   return entries.length > 0
     ? entries
@@ -94,7 +112,10 @@ function entriesToBulkText(entries: EnvEntry[]) {
   return formatEnvFile(
     entries
       .filter((entry) => entry.key.trim() !== "")
-      .map((entry) => ({ key: entry.key.trim(), value: entry.value })),
+      .map((entry) => ({
+        key: entry.key.trim(),
+        value: entry.masked ? MASKED_VALUE : entry.value,
+      })),
   );
 }
 
@@ -103,7 +124,7 @@ function entriesToEnvMap(entries: EnvEntry[]): Record<string, string> {
   for (const entry of entries) {
     const key = entry.key.trim();
     if (key) {
-      map[key] = entry.value;
+      map[key] = entry.masked ? MASKED_VALUE : entry.value;
     }
   }
   return map;
@@ -170,11 +191,17 @@ export function EnvVarEditor({
   // variable) that still needs a real value — in row mode and in bulk mode
   // alike, since bulk edits write straight through to these entries.
   const maskedNewKeys = revealed
-    ? revealed.filter(
-        (entry) =>
-          entry.value === MASKED_VALUE &&
-          !Object.prototype.hasOwnProperty.call(originalMap, entry.key.trim()),
-      )
+    ? revealed.filter((entry) => {
+        if (
+          Object.prototype.hasOwnProperty.call(originalMap, entry.key.trim())
+        ) {
+          return false;
+        }
+        // Either the row still stands for a stored value under a name that is
+        // not stored (a rename), or the user wrote the mask itself for a name
+        // that is not stored. Neither resolves without a real value.
+        return entry.masked || entry.value === MASKED_VALUE;
+      })
     : [];
 
   useEffect(() => {
@@ -222,13 +249,14 @@ export function EnvVarEditor({
     );
   };
 
-  // Typing or pasting into a row that still holds the mask replaces the
-  // placeholder rather than extending it, so the first edit already submits
-  // exactly what the user typed.
+  // The mask is never part of a row's value, so an edit needs no repair: what
+  // the input reports is exactly what the user typed, and the row stops
+  // standing for a stored value. A row left untouched keeps the mask, which is
+  // what preserves the stored value on save.
   const updateEnvValue = (index: number, next: string) => {
     setRevealed((prev) =>
       (prev ?? []).map((entry, i) =>
-        i === index ? { ...entry, ...applyMaskedEdit(entry.masked, next) } : entry,
+        i === index ? { ...entry, value: next, masked: false } : entry,
       ),
     );
   };
@@ -264,13 +292,15 @@ export function EnvVarEditor({
     setRevealed((prev) => {
       const currentEntries = prev ?? [];
       const currentEntry = currentEntries[index];
-      const pastedEntries = assignments.map(({ key, value }, pasteIndex) => ({
-        id: pasteIndex === 0 && currentEntry ? currentEntry.id : nextEnvId++,
-        key,
-        value,
-        visible: false,
-        masked: false,
-      }));
+      const maskedKeys = maskedKeysOf(originalMap);
+      const pastedEntries = assignments.map(({ key, value }, pasteIndex) =>
+        assignmentToEntry(
+          key,
+          value,
+          maskedKeys,
+          pasteIndex === 0 && currentEntry ? currentEntry.id : nextEnvId++,
+        ),
+      );
 
       return [
         ...currentEntries.slice(0, index),
@@ -319,22 +349,16 @@ export function EnvVarEditor({
     }
 
     setBulkError(null);
-    // Bulk text round-trips through the same rows, so a line that still holds
-    // a stored variable's mask keeps it — and keeps meaning "keep" — while a
-    // line that extends the mask is a replacement, not the mask plus text.
-    const maskedKeys = new Set(
-      Object.entries(originalMap)
-        .filter(([, value]) => value === MASKED_VALUE)
-        .map(([key]) => key),
-    );
+    // Bulk text round-trips through the same rows: a line that still reads
+    // exactly a stored variable's mask keeps that value, and every other line
+    // is submitted exactly as written — a value that contains asterisks keeps
+    // them, and a line that extends the mask is the user's own text.
+    const maskedKeys = maskedKeysOf(originalMap);
     setRevealed(
       result.assignments.length > 0
-        ? result.assignments.map(({ key, value }) => ({
-            id: nextEnvId++,
-            key,
-            ...applyMaskedEdit(maskedKeys.has(key), value),
-            visible: false,
-          }))
+        ? result.assignments.map(({ key, value }) =>
+            assignmentToEntry(key, value, maskedKeys, nextEnvId++),
+          )
         : [{ id: nextEnvId++, key: "", value: "", visible: true, masked: false }],
     );
   };
@@ -524,12 +548,19 @@ export function EnvVarEditor({
               <div className="relative flex-1">
                 <Input
                   type={entry.visible ? "text" : "password"}
-                  value={entry.value}
+                  // A masked row holds no text: the mask is its placeholder, so
+                  // typing starts from an empty value and submits exactly what
+                  // was typed.
+                  value={entry.masked ? "" : entry.value}
                   onChange={(e) => updateEnvValue(index, e.target.value)}
                   // Deliberately no paste interception here: a value is
                   // arbitrary text, and `foo=bar` pasted as a value is a value,
                   // not an assignment. Bulk edit is the entry point for files.
-                  placeholder={t(($) => $.tab_body.env.value_placeholder)}
+                  placeholder={
+                    entry.masked
+                      ? MASKED_VALUE
+                      : t(($) => $.tab_body.env.value_placeholder)
+                  }
                   className="pr-8 font-mono text-caption"
                 />
                 <TooltipHint
