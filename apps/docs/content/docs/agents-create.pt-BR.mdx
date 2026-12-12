@@ -138,6 +138,8 @@ Não use senhas de administrador de banco de dados de produção nem outras cred
 
 Variáveis críticas do runtime como `PATH`, `HOME` e `MULTICA_*` não podem ser sobrescritas aqui.
 
+Um agente que pertence a um [squad](/squads#member-environment-variables) também pode ter variáveis que só se aplicam enquanto ele executa para esse squad.
+
 ## Argumentos personalizados e MCP
 
 Os argumentos personalizados são passados à ferramenta de código com IA como um array, item por item, sem expansão de shell. A validade de cada argumento depende da ferramenta; configurações de modelo que já possuem campo dedicado não precisam ser repetidas aqui.

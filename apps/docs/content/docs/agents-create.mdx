@@ -138,6 +138,8 @@ Do not use production database admin passwords or other high-value long-lived cr
 
 Critical runtime variables such as `PATH`, `HOME`, and `MULTICA_*` cannot be overridden here.
 
+An agent that belongs to a [squad](/squads#member-environment-variables) can also carry variables that apply only while it runs for that squad.
+
 ## Custom arguments and MCP
 
 Custom arguments are passed to the AI coding tool as an array, item by item, without shell expansion. Whether an argument is valid is up to the tool; model configuration that already has a dedicated field doesn't need to be repeated here.

@@ -14,7 +14,7 @@ import (
 const addSquadMember = `-- name: AddSquadMember :one
 INSERT INTO squad_member (squad_id, member_type, member_id, role)
 VALUES ($1, $2, $3, $4)
-RETURNING id, squad_id, member_type, member_id, role, created_at
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
 `
 
 type AddSquadMemberParams struct {
@@ -39,6 +39,8 @@ func (q *Queries) AddSquadMember(ctx context.Context, arg AddSquadMemberParams) 
 		&i.MemberID,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
@@ -176,6 +178,43 @@ func (q *Queries) GetSquad(ctx context.Context, id pgtype.UUID) (Squad, error) {
 	return i, err
 }
 
+const getSquadAgentMember = `-- name: GetSquadAgentMember :one
+SELECT sm.id, sm.squad_id, sm.member_type, sm.member_id, sm.role, sm.created_at, sm.custom_env, sm.custom_env_sealed
+FROM squad_member sm
+JOIN squad s ON s.id = sm.squad_id
+WHERE sm.squad_id = $1
+  AND sm.member_type = 'agent'
+  AND sm.member_id = $2
+  AND s.workspace_id = $3
+  AND s.archived_at IS NULL
+`
+
+type GetSquadAgentMemberParams struct {
+	SquadID     pgtype.UUID `json:"squad_id"`
+	MemberID    pgtype.UUID `json:"member_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// The agent's member row in a squad, read at task claim to layer its env over
+// the agent's own. The workspace predicate rides the squad row, so a squad id
+// from another workspace can never supply env. Archived squads return no row:
+// archiving a squad retires its per-member env.
+func (q *Queries) GetSquadAgentMember(ctx context.Context, arg GetSquadAgentMemberParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, getSquadAgentMember, arg.SquadID, arg.MemberID, arg.WorkspaceID)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
+	)
+	return i, err
+}
+
 const getSquadByAssignee = `-- name: GetSquadByAssignee :one
 SELECT s.id, s.workspace_id, s.name, s.description, s.leader_id, s.creator_id, s.created_at, s.updated_at, s.archived_at, s.archived_by, s.avatar_url, s.instructions, s.handoff_mode FROM squad s WHERE s.id = $1 AND s.workspace_id = $2
 `
@@ -233,6 +272,33 @@ func (q *Queries) GetSquadInWorkspace(ctx context.Context, arg GetSquadInWorkspa
 		&i.AvatarUrl,
 		&i.Instructions,
 		&i.HandoffMode,
+	)
+	return i, err
+}
+
+const getSquadMember = `-- name: GetSquadMember :one
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member
+WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
+`
+
+type GetSquadMemberParams struct {
+	SquadID    pgtype.UUID `json:"squad_id"`
+	MemberType string      `json:"member_type"`
+	MemberID   pgtype.UUID `json:"member_id"`
+}
+
+func (q *Queries) GetSquadMember(ctx context.Context, arg GetSquadMemberParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, getSquadMember, arg.SquadID, arg.MemberType, arg.MemberID)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
@@ -324,6 +390,55 @@ func (q *Queries) ListInvolvedSquadIDs(ctx context.Context, arg ListInvolvedSqua
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSquadAgentMemberEnvsForAgent = `-- name: ListSquadAgentMemberEnvsForAgent :many
+SELECT sm.id, sm.squad_id, sm.member_type, sm.member_id, sm.role, sm.created_at, sm.custom_env, sm.custom_env_sealed
+FROM squad_member sm
+JOIN squad s ON s.id = sm.squad_id
+WHERE sm.member_type = 'agent'
+  AND sm.member_id = $1
+  AND s.workspace_id = $2
+  AND s.archived_at IS NULL
+`
+
+type ListSquadAgentMemberEnvsForAgentParams struct {
+	MemberID    pgtype.UUID `json:"member_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Every member row this agent holds across the workspace's live squads, with
+// its env columns. A member's variables are layered onto the same claim
+// payload as the agent's own, so a runtime that refuses env overrides on that
+// payload has to see them before the agent is switched onto it. Archived
+// squads are excluded: archiving a squad retires its per-member env.
+func (q *Queries) ListSquadAgentMemberEnvsForAgent(ctx context.Context, arg ListSquadAgentMemberEnvsForAgentParams) ([]SquadMember, error) {
+	rows, err := q.db.Query(ctx, listSquadAgentMemberEnvsForAgent, arg.MemberID, arg.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SquadMember{}
+	for rows.Next() {
+		var i SquadMember
+		if err := rows.Scan(
+			&i.ID,
+			&i.SquadID,
+			&i.MemberType,
+			&i.MemberID,
+			&i.Role,
+			&i.CreatedAt,
+			&i.CustomEnv,
+			&i.CustomEnvSealed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -515,7 +630,7 @@ func (q *Queries) ListSquadMemberStatusRows(ctx context.Context, squadID pgtype.
 }
 
 const listSquadMembers = `-- name: ListSquadMembers :many
-SELECT id, squad_id, member_type, member_id, role, created_at FROM squad_member WHERE squad_id = $1 ORDER BY created_at ASC
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member WHERE squad_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListSquadMembers(ctx context.Context, squadID pgtype.UUID) ([]SquadMember, error) {
@@ -534,6 +649,8 @@ func (q *Queries) ListSquadMembers(ctx context.Context, squadID pgtype.UUID) ([]
 			&i.MemberID,
 			&i.Role,
 			&i.CreatedAt,
+			&i.CustomEnv,
+			&i.CustomEnvSealed,
 		); err != nil {
 			return nil, err
 		}
@@ -702,6 +819,40 @@ func (q *Queries) LockSquadForUpdate(ctx context.Context, arg LockSquadForUpdate
 	return i, err
 }
 
+const lockSquadMemberForEnvUpdate = `-- name: LockSquadMemberForEnvUpdate :one
+SELECT id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed FROM squad_member
+WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
+FOR UPDATE
+`
+
+type LockSquadMemberForEnvUpdateParams struct {
+	SquadID    pgtype.UUID `json:"squad_id"`
+	MemberType string      `json:"member_type"`
+	MemberID   pgtype.UUID `json:"member_id"`
+}
+
+// Serializes concurrent writes to one member's env. The update reads the
+// stored map, resolves the **** sentinel against it and writes the whole map
+// back, so a read outside the transaction could resurrect a value another
+// request rotated in between (and audit it as preserved). Taking this lock
+// first makes read-merge-write atomic per member; the caller reads the row it
+// locked, never the one it loaded for authorization.
+func (q *Queries) LockSquadMemberForEnvUpdate(ctx context.Context, arg LockSquadMemberForEnvUpdateParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, lockSquadMemberForEnvUpdate, arg.SquadID, arg.MemberType, arg.MemberID)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
+	)
+	return i, err
+}
+
 const removeSquadMember = `-- name: RemoveSquadMember :execrows
 DELETE FROM squad_member
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
@@ -813,10 +964,53 @@ func (q *Queries) UpdateSquad(ctx context.Context, arg UpdateSquadParams) (Squad
 	return i, err
 }
 
+const updateSquadMemberCustomEnv = `-- name: UpdateSquadMemberCustomEnv :one
+UPDATE squad_member
+SET custom_env = $4, custom_env_sealed = $5::bytea
+WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
+`
+
+type UpdateSquadMemberCustomEnvParams struct {
+	SquadID         pgtype.UUID `json:"squad_id"`
+	MemberType      string      `json:"member_type"`
+	MemberID        pgtype.UUID `json:"member_id"`
+	CustomEnv       []byte      `json:"custom_env"`
+	CustomEnvSealed []byte      `json:"custom_env_sealed"`
+}
+
+// Replaces a squad member's custom_env map wholesale. custom_env_sealed is the
+// codec's sealed sibling (agentsecret): non-NULL makes it authoritative and
+// custom_env then holds '{}'. Only the dedicated member env endpoint writes
+// these columns (PUT /api/squads/{id}/members/{memberId}/env); AddSquadMember
+// and the role update never touch them, so every env mutation flows through
+// one audited path.
+func (q *Queries) UpdateSquadMemberCustomEnv(ctx context.Context, arg UpdateSquadMemberCustomEnvParams) (SquadMember, error) {
+	row := q.db.QueryRow(ctx, updateSquadMemberCustomEnv,
+		arg.SquadID,
+		arg.MemberType,
+		arg.MemberID,
+		arg.CustomEnv,
+		arg.CustomEnvSealed,
+	)
+	var i SquadMember
+	err := row.Scan(
+		&i.ID,
+		&i.SquadID,
+		&i.MemberType,
+		&i.MemberID,
+		&i.Role,
+		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
+	)
+	return i, err
+}
+
 const updateSquadMemberRole = `-- name: UpdateSquadMemberRole :one
 UPDATE squad_member SET role = $4
 WHERE squad_id = $1 AND member_type = $2 AND member_id = $3
-RETURNING id, squad_id, member_type, member_id, role, created_at
+RETURNING id, squad_id, member_type, member_id, role, created_at, custom_env, custom_env_sealed
 `
 
 type UpdateSquadMemberRoleParams struct {
@@ -841,6 +1035,8 @@ func (q *Queries) UpdateSquadMemberRole(ctx context.Context, arg UpdateSquadMemb
 		&i.MemberID,
 		&i.Role,
 		&i.CreatedAt,
+		&i.CustomEnv,
+		&i.CustomEnvSealed,
 	)
 	return i, err
 }
