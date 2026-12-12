@@ -2891,12 +2891,24 @@ func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issu
 				return nil, nil
 			}
 		}
+		// A member of a direct-mode squad that names no next owner hands the
+		// issue back to ITS OWN squad's leader. The squad the handoff was
+		// authored in delegated this run and briefed it, so that is the leader
+		// the chain returns to — not the leader of whichever squad the issue
+		// is assigned to. Failing to route it must not fall through to the
+		// assignee's leader, which would run the hand-back under its own
+		// squad's rules.
+		if memberHandoff {
+			if trigger, ok := h.routeSquadLeaderFallback(ctx, issue, handoffAuthor.squad, actorType, actorID, opts); ok {
+				trigger.NonLeaderAgentReply = actorType == "agent" && actorID != uuidToString(trigger.Agent.ID)
+				opts.handoffPlan.add(squadHandoffRecord{kind: squadHandoffKindLeader, toType: "agent", toID: trigger.Agent.ID, agentID: trigger.Agent.ID})
+				return []commentAgentTrigger{trigger}, nil
+			}
+			return nil, nil
+		}
 		if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" {
 			if trigger, ok := h.routeAssignedSquadLeaderFallback(ctx, issue, actorType, actorID, opts); ok {
 				trigger.NonLeaderAgentReply = actorType == "agent" && actorID != uuidToString(trigger.Agent.ID)
-				if memberHandoff {
-					opts.handoffPlan.add(squadHandoffRecord{kind: squadHandoffKindLeader, toType: "agent", toID: trigger.Agent.ID, agentID: trigger.Agent.ID})
-				}
 				return []commentAgentTrigger{trigger}, nil
 			}
 		}
@@ -3300,6 +3312,20 @@ func (h *Handler) routeAssignedSquadLeaderFallback(ctx context.Context, issue db
 		WorkspaceID: issue.WorkspaceID,
 	})
 	if err != nil {
+		return commentAgentTrigger{}, false
+	}
+	return h.routeSquadLeaderFallback(ctx, issue, squad, authorType, authorID, opts)
+}
+
+// routeSquadLeaderFallback routes a comment to the leader of an already
+// resolved squad, under the same identity and invocation checks the issue's
+// assigned squad gets. The squad is a parameter because a squad's own
+// hand-back does not always go to the assignee: a run another squad delegated
+// on an invited issue returns to the leader of the squad that delegated it,
+// and claiming the assignee's leader instead would execute the hand-back
+// under the assignee's rules.
+func (h *Handler) routeSquadLeaderFallback(ctx context.Context, issue db.Issue, squad db.Squad, authorType, authorID string, opts commentTriggerComputeOptions) (commentAgentTrigger, bool) {
+	if issue.TriageState.Valid {
 		return commentAgentTrigger{}, false
 	}
 	if authorType == "agent" && authorID == uuidToString(squad.LeaderID) &&

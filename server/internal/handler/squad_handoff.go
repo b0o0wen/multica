@@ -187,6 +187,16 @@ func (h *Handler) applyDirectSquadHandoff(ctx context.Context, issue db.Issue, a
 			// member task. Without it the comment folds into whatever the agent
 			// already has queued for another squad and executes there.
 			trigger.MemberSquadID = author.squad.ID
+			// The two squad roles are exclusive: a run is either a leader task
+			// of some squad or a member task of one. The mention path gives a
+			// named agent the LEADER role of the squad the issue is assigned
+			// to when that agent leads it, and every downstream step prefers
+			// that role — a fresh task is enqueued as a leader task, the
+			// queued merge adopts the leader squad, the in-flight bind accepts
+			// a running leader turn. An agent that leads one squad and is a
+			// member of another therefore has to drop the leader role here, or
+			// this squad's pass would execute as the other squad's leader.
+			trigger.Squad = nil
 			kept = append(kept, trigger)
 			memberHandoffsToday++
 			continue
@@ -203,6 +213,13 @@ func (h *Handler) applyDirectSquadHandoff(ctx context.Context, issue db.Issue, a
 			}
 		}
 	}
+	// Naming this squad's own leader hands the issue back to that leader, in
+	// that squad's leader role. The mention path resolved the role from the
+	// issue's assignment instead, which is another squad's when this squad was
+	// invited: the run would carry that squad's rules, or no squad role at all
+	// when this leader does not lead the assigned squad.
+	stampSquadLeaderRole(author.squad, kept)
+
 	if redirect == "" {
 		for _, trigger := range kept {
 			if trigger.Source == commentTriggerSourceMentionAgent && trigger.Agent.ID == author.squad.LeaderID {
@@ -218,12 +235,35 @@ func (h *Handler) applyDirectSquadHandoff(ctx context.Context, issue db.Issue, a
 			return kept, targets
 		}
 	}
-	if leader, ok := h.routeAssignedSquadLeaderFallback(ctx, issue, "agent", uuidToString(author.agentID), opts); ok {
+	// A guard sent the pass back: the leader it returns to is the one of the
+	// squad that handed the issue off, not the leader of whatever squad the
+	// issue is assigned to.
+	if leader, ok := h.routeSquadLeaderFallback(ctx, issue, author.squad, "agent", uuidToString(author.agentID), opts); ok {
 		leader.NonLeaderAgentReply = true
 		kept = append(kept, leader)
 		plan.add(squadHandoffRecord{kind: squadHandoffKindLeader, toType: "agent", toID: author.squad.LeaderID, reason: redirect, agentID: author.squad.LeaderID})
 	}
 	return kept, targets
+}
+
+// stampSquadLeaderRole marks a trigger that names squad's own leader as a
+// hand-back to that leader: the run is a LEADER task of this squad and carries
+// this squad's rules.
+//
+// Only an explicit @agent naming of the leader is stamped. A squad the comment
+// named by hand keeps the role the mention resolved for it, and a leader that
+// also leads the squad the issue is assigned to must not keep that other
+// squad's leader role here — the handoff this comment continues was authored
+// in, and verified for, this squad.
+func stampSquadLeaderRole(squad db.Squad, triggers []commentAgentTrigger) {
+	for i := range triggers {
+		if triggers[i].Source != commentTriggerSourceMentionAgent || triggers[i].Agent.ID != squad.LeaderID {
+			continue
+		}
+		leaderSquad := squad
+		triggers[i].Squad = &leaderSquad
+		triggers[i].MemberSquadID = pgtype.UUID{}
+	}
 }
 
 // squadHandoffRound is the round a new from→to member handoff would start:
