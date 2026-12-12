@@ -153,6 +153,20 @@ WHERE sm.squad_id = $1
   AND s.workspace_id = $3
   AND s.archived_at IS NULL;
 
+-- name: ListSquadAgentMemberEnvsForAgent :many
+-- Every member row this agent holds across the workspace's live squads, with
+-- its env columns. A member's variables are layered onto the same claim
+-- payload as the agent's own, so a runtime that refuses env overrides on that
+-- payload has to see them before the agent is switched onto it. Archived
+-- squads are excluded: archiving a squad retires its per-member env.
+SELECT sm.*
+FROM squad_member sm
+JOIN squad s ON s.id = sm.squad_id
+WHERE sm.member_type = 'agent'
+  AND sm.member_id = @member_id
+  AND s.workspace_id = @workspace_id
+  AND s.archived_at IS NULL;
+
 -- name: LockSquadMemberForEnvUpdate :one
 -- Serializes concurrent writes to one member's env. The update reads the
 -- stored map, resolves the **** sentinel against it and writes the whole map

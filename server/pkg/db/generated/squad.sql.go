@@ -397,6 +397,55 @@ func (q *Queries) ListInvolvedSquadIDs(ctx context.Context, arg ListInvolvedSqua
 	return items, nil
 }
 
+const listSquadAgentMemberEnvsForAgent = `-- name: ListSquadAgentMemberEnvsForAgent :many
+SELECT sm.id, sm.squad_id, sm.member_type, sm.member_id, sm.role, sm.created_at, sm.custom_env, sm.custom_env_sealed
+FROM squad_member sm
+JOIN squad s ON s.id = sm.squad_id
+WHERE sm.member_type = 'agent'
+  AND sm.member_id = $1
+  AND s.workspace_id = $2
+  AND s.archived_at IS NULL
+`
+
+type ListSquadAgentMemberEnvsForAgentParams struct {
+	MemberID    pgtype.UUID `json:"member_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// Every member row this agent holds across the workspace's live squads, with
+// its env columns. A member's variables are layered onto the same claim
+// payload as the agent's own, so a runtime that refuses env overrides on that
+// payload has to see them before the agent is switched onto it. Archived
+// squads are excluded: archiving a squad retires its per-member env.
+func (q *Queries) ListSquadAgentMemberEnvsForAgent(ctx context.Context, arg ListSquadAgentMemberEnvsForAgentParams) ([]SquadMember, error) {
+	rows, err := q.db.Query(ctx, listSquadAgentMemberEnvsForAgent, arg.MemberID, arg.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SquadMember{}
+	for rows.Next() {
+		var i SquadMember
+		if err := rows.Scan(
+			&i.ID,
+			&i.SquadID,
+			&i.MemberType,
+			&i.MemberID,
+			&i.Role,
+			&i.CreatedAt,
+			&i.CustomEnv,
+			&i.CustomEnvSealed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSquadMemberPreviewRows = `-- name: ListSquadMemberPreviewRows :many
 SELECT
     sm.squad_id,
