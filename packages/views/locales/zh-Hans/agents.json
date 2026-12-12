@@ -515,6 +515,8 @@
       "not_revealed_empty": "尚未配置环境变量。",
       "not_revealed_hint": "在解锁前所有值保持隐藏。每次解锁与编辑都会写入工作区审计日志。",
       "reveal_action": "解锁并编辑",
+      "masked_edit_action": "编辑变量",
+      "masked_loading": "加载中...",
       "revealing": "正在解锁...",
       "reveal_failed_toast": "加载环境变量值失败",
       "empty_editable": "暂无环境变量。"

@@ -374,6 +374,8 @@
       "not_revealed_empty": "설정된 환경 변수가 없습니다.",
       "not_revealed_hint": "값은 공개하기 전까지 마스킹됩니다. 모든 공개와 수정은 워크스페이스 감사 로그에 기록됩니다.",
       "reveal_action": "공개하고 수정",
+      "masked_edit_action": "변수 수정",
+      "masked_loading": "불러오는 중...",
       "revealing": "공개하는 중...",
       "reveal_failed_toast": "환경 변수 값을 불러오지 못했습니다",
       "empty_editable": "설정된 환경 변수가 없습니다."

@@ -511,6 +511,8 @@
       "not_revealed_empty": "No hay variables de entorno configuradas.",
       "not_revealed_hint": "Los valores permanecen enmascarados hasta que los reveles. Cada revelación y edición queda registrada en el registro de auditoría del espacio de trabajo.",
       "reveal_action": "Revelar y editar",
+      "masked_edit_action": "Editar variables",
+      "masked_loading": "Cargando…",
       "revealing": "Revelando…",
       "reveal_failed_toast": "No se han podido cargar los valores del entorno",
       "empty_editable": "No hay variables de entorno configuradas."

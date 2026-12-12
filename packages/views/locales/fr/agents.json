@@ -536,6 +536,8 @@
       "not_revealed_empty": "Aucune variable d'environnement configurée.",
       "not_revealed_hint": "Les valeurs restent masquées jusqu'à ce que vous les affichiez. Chaque affichage et chaque modification sont consignés dans le journal d'audit de l'espace de travail.",
       "reveal_action": "Afficher et modifier",
+      "masked_edit_action": "Modifier les variables",
+      "masked_loading": "Chargement…",
       "revealing": "Affichage…",
       "reveal_failed_toast": "Échec du chargement des valeurs d'environnement",
       "empty_editable": "Aucune variable d’environnement configurée."

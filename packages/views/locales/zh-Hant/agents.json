@@ -515,6 +515,8 @@
       "not_revealed_empty": "尚未配置環境變數。",
       "not_revealed_hint": "在解鎖前所有值保持隱藏。每次解鎖與編輯都會寫入工作區審計日誌。",
       "reveal_action": "解鎖並編輯",
+      "masked_edit_action": "編輯變數",
+      "masked_loading": "載入中…",
       "revealing": "正在解鎖…",
       "reveal_failed_toast": "載入環境變數值失敗",
       "empty_editable": "暫無環境變數。"

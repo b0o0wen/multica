@@ -50,7 +50,7 @@ function renderDialog(overrides: Partial<Parameters<typeof SquadMemberEnvDialog>
 }
 
 async function reveal(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /reveal & edit/i }));
+  await user.click(screen.getByRole("button", { name: /edit variables/i }));
   await screen.findByPlaceholderText("KEY");
 }
 
@@ -67,7 +67,7 @@ describe("SquadMemberEnvDialog", () => {
     }) => ({ squad_id: "squad-1", member_id: "agent-1", custom_env: data.custom_env }));
   });
 
-  it("shows the key count and reads values only on an explicit reveal", async () => {
+  it("shows the key count and reads the variable names only when opened", async () => {
     const user = userEvent.setup();
     renderDialog();
 
@@ -118,7 +118,7 @@ describe("SquadMemberEnvDialog", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     await user.click(await screen.findByRole("button", { name: "Keep editing" }));
-    expect(screen.getByPlaceholderText("value")).toHaveValue("****-rotated");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("-rotated");
 
     await user.click(screen.getByRole("button", { name: /^done$/i }));
     await user.click(await screen.findByRole("button", { name: /^discard$/i }));
@@ -137,9 +137,55 @@ describe("SquadMemberEnvDialog", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith(
       "only the agent owner or a workspace owner/admin can manage this agent's env",
     ));
-    expect(screen.getByPlaceholderText("value")).toHaveValue("****-rotated");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("-rotated");
     expect(onSaved).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("submits only what was typed when a masked value is edited", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    await user.type(screen.getByPlaceholderText("value"), "-rotated");
+    expect(screen.getByPlaceholderText("value")).toHaveValue("-rotated");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "-rotated" },
+    }));
+  });
+
+  it("submits only what was pasted when a masked value is replaced", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    const valueInput = screen.getByPlaceholderText("value");
+    await user.click(valueInput);
+    await user.paste("pasted-secret");
+    expect(valueInput).toHaveValue("pasted-secret");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "pasted-secret" },
+    }));
+  });
+
+  it("treats a bulk line that extends the mask as a replacement", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await reveal(user);
+
+    await user.click(screen.getByRole("button", { name: /bulk edit/i }));
+    const textarea = screen.getByRole("textbox", { name: /bulk edit/i });
+    await user.clear(textarea);
+    await user.type(textarea, "API_KEY=****-rotated");
+
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateSquadMemberEnv).toHaveBeenCalledWith("squad-1", "agent-1", {
+      custom_env: { API_KEY: "-rotated" },
+    }));
   });
 
   it("states the scope once for the member it edits", async () => {

@@ -55,6 +55,23 @@ interface EnvEntry {
   key: string;
   value: string;
   visible: boolean;
+  // True while the row still shows the mask a read returned for a stored
+  // value. The first edit replaces that placeholder instead of extending it.
+  masked: boolean;
+}
+
+// applyMaskedEdit resolves one edit of a row that may still hold the mask.
+// "****" means "keep what is stored" and is never a value, so the first edit
+// drops it: appending to it would submit "****-rotated" as the new value.
+// An untouched row keeps the mask, which is what preserves the stored value
+// on save.
+function applyMaskedEdit(
+  masked: boolean,
+  next: string,
+): Pick<EnvEntry, "value" | "masked"> {
+  if (!masked) return { value: next, masked: false };
+  if (next === MASKED_VALUE) return { value: next, masked: true };
+  return { value: next.replace(MASKED_VALUE, ""), masked: false };
 }
 
 function envMapToEntries(env: Record<string, string>): EnvEntry[] {
@@ -63,11 +80,12 @@ function envMapToEntries(env: Record<string, string>): EnvEntry[] {
     key,
     value,
     visible: false,
+    masked: value === MASKED_VALUE,
   }));
 
   return entries.length > 0
     ? entries
-    : [{ id: nextEnvId++, key: "", value: "", visible: true }];
+    : [{ id: nextEnvId++, key: "", value: "", visible: true, masked: false }];
 }
 
 // Bulk mode round-trips through the same parser the paste path uses, so the
@@ -94,6 +112,7 @@ function entriesToEnvMap(entries: EnvEntry[]): Record<string, string> {
 export function EnvVarEditor({
   source,
   intro,
+  maskedValues,
   onDirtyChange,
   onSaved,
 }: {
@@ -101,6 +120,10 @@ export function EnvVarEditor({
   // Line above the rows saying what the values apply to. Defaults to the
   // wording for an agent's own process.
   intro?: ReactNode;
+  // The source never returns a value: rows come back masked and can only be
+  // kept, replaced or removed. The pre-reveal copy must not promise a reveal
+  // in that mode, so the caller supplies its own explanation above.
+  maskedValues?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   // Notifier so the owner of the resource can refresh its copy after a
   // successful save — the count it displays comes from the resource, not
@@ -178,7 +201,7 @@ export function EnvVarEditor({
   const addEnvEntry = () => {
     setRevealed((prev) => [
       ...(prev ?? []),
-      { id: nextEnvId++, key: "", value: "", visible: true },
+      { id: nextEnvId++, key: "", value: "", visible: true, masked: false },
     ]);
   };
 
@@ -187,18 +210,25 @@ export function EnvVarEditor({
       const entries = (prev ?? []).filter((_, i) => i !== index);
       return entries.length > 0
         ? entries
-        : [{ id: nextEnvId++, key: "", value: "", visible: true }];
+        : [{ id: nextEnvId++, key: "", value: "", visible: true, masked: false }];
     });
   };
 
-  const updateEnvEntry = (
-    index: number,
-    field: "key" | "value",
-    val: string,
-  ) => {
+  const updateEnvEntry = (index: number, field: "key", val: string) => {
     setRevealed((prev) =>
       (prev ?? []).map((entry, i) =>
         i === index ? { ...entry, [field]: val } : entry,
+      ),
+    );
+  };
+
+  // Typing or pasting into a row that still holds the mask replaces the
+  // placeholder rather than extending it, so the first edit already submits
+  // exactly what the user typed.
+  const updateEnvValue = (index: number, next: string) => {
+    setRevealed((prev) =>
+      (prev ?? []).map((entry, i) =>
+        i === index ? { ...entry, ...applyMaskedEdit(entry.masked, next) } : entry,
       ),
     );
   };
@@ -239,6 +269,7 @@ export function EnvVarEditor({
         key,
         value,
         visible: false,
+        masked: false,
       }));
 
       return [
@@ -288,15 +319,23 @@ export function EnvVarEditor({
     }
 
     setBulkError(null);
+    // Bulk text round-trips through the same rows, so a line that still holds
+    // a stored variable's mask keeps it — and keeps meaning "keep" — while a
+    // line that extends the mask is a replacement, not the mask plus text.
+    const maskedKeys = new Set(
+      Object.entries(originalMap)
+        .filter(([, value]) => value === MASKED_VALUE)
+        .map(([key]) => key),
+    );
     setRevealed(
       result.assignments.length > 0
         ? result.assignments.map(({ key, value }) => ({
             id: nextEnvId++,
             key,
-            value,
+            ...applyMaskedEdit(maskedKeys.has(key), value),
             visible: false,
           }))
-        : [{ id: nextEnvId++, key: "", value: "", visible: true }],
+        : [{ id: nextEnvId++, key: "", value: "", visible: true, masked: false }],
     );
   };
 
@@ -368,9 +407,11 @@ export function EnvVarEditor({
                   })
                 : t(($) => $.tab_body.env.not_revealed_empty)}
             </p>
-            <p className="text-caption text-muted-foreground">
-              {t(($) => $.tab_body.env.not_revealed_hint)}
-            </p>
+            {!maskedValues && (
+              <p className="text-caption text-muted-foreground">
+                {t(($) => $.tab_body.env.not_revealed_hint)}
+              </p>
+            )}
           </div>
           <Button
             type="button"
@@ -382,12 +423,16 @@ export function EnvVarEditor({
           >
             {revealing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
+            ) : maskedValues ? null : (
               <Eye className="h-3.5 w-3.5" />
             )}
-            {revealing
-              ? t(($) => $.tab_body.env.revealing)
-              : t(($) => $.tab_body.env.reveal_action)}
+            {maskedValues
+              ? revealing
+                ? t(($) => $.tab_body.env.masked_loading)
+                : t(($) => $.tab_body.env.masked_edit_action)
+              : revealing
+                ? t(($) => $.tab_body.env.revealing)
+                : t(($) => $.tab_body.env.reveal_action)}
           </Button>
         </div>
       </div>
@@ -480,9 +525,7 @@ export function EnvVarEditor({
                 <Input
                   type={entry.visible ? "text" : "password"}
                   value={entry.value}
-                  onChange={(e) =>
-                    updateEnvEntry(index, "value", e.target.value)
-                  }
+                  onChange={(e) => updateEnvValue(index, e.target.value)}
                   // Deliberately no paste interception here: a value is
                   // arbitrary text, and `foo=bar` pasted as a value is a value,
                   // not an assignment. Bulk edit is the entry point for files.

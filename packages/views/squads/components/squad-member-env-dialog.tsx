@@ -102,6 +102,7 @@ export function SquadMemberEnvDialog({
             intro={
               <p>{t(($) => $.member_env_dialog.scope_hint, { name: memberName })}</p>
             }
+            maskedValues
             onDirtyChange={setDirty}
             onSaved={onSaved}
           />
