@@ -103,6 +103,13 @@ func (h *Handler) directSquadHandoffAuthor(ctx context.Context, issue db.Issue, 
 	if task.IsLeaderTask || !h.isSquadAgentMember(ctx, squad, task.AgentID) {
 		return nil
 	}
+	// A run explicitly stamped with ANOTHER squad is that squad's delegation,
+	// not a member turn of the squad this issue is assigned to. Its env and its
+	// briefing already belong to the stamped squad, so it must not hand the
+	// issue on as a member of this one.
+	if task.SquadID.Valid && task.SquadID != squad.ID {
+		return nil
+	}
 	return &squadHandoffAuthor{squad: squad, agentID: task.AgentID}
 }
 
@@ -161,6 +168,14 @@ func (h *Handler) applyDirectSquadHandoff(ctx context.Context, issue db.Issue, a
 		}
 		if reason == "" {
 			plan.add(squadHandoffRecord{kind: squadHandoffKindMember, toType: "agent", toID: trigger.Agent.ID, round: round, agentID: trigger.Agent.ID})
+			// The pass is this squad's own delegation, so the named member runs
+			// as a MEMBER of this squad. Stamping the squad on the trigger is
+			// what keeps every downstream step on that scope: the queued merge
+			// and the in-flight supplement bind only accept a run of this squad
+			// (or one with no squad role yet), and a fresh task is enqueued as a
+			// member task. Without it the comment folds into whatever the agent
+			// already has queued for another squad and executes there.
+			trigger.MemberSquadID = author.squad.ID
 			kept = append(kept, trigger)
 			memberHandoffsToday++
 			continue

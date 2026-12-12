@@ -3448,7 +3448,14 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// kind gets the same overlay; read per claim, an edit lands on the next
 	// task with nothing to restart. A sealed member value that cannot be
 	// opened fails the claim like the agent's own settings.
+	//
+	// claimSquadID records which squad this run belongs to. The member env
+	// overlay below and the member briefing further down both read it, so a
+	// run cannot end up with one squad's variables and another squad's
+	// instructions.
+	var claimSquadID pgtype.UUID
 	if task.SquadID.Valid {
+		claimSquadID = task.SquadID
 		if err := h.applySquadMemberEnv(r.Context(), task.SquadID, agent, resp.Agent); err != nil {
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, squadMemberEnvFailure(task.SquadID, err)
 		}
@@ -3543,6 +3550,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, h.rejectClaimSourceLoad(r.Context(), task, scopeErr, "squad scope", uuidToString(issue.ID))
 			}
 			if squadID.Valid {
+				claimSquadID = squadID
 				if err := h.applySquadMemberEnv(r.Context(), squadID, agent, resp.Agent); err != nil {
 					return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, squadMemberEnvFailure(squadID, err)
 				}
@@ -3699,10 +3707,13 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				)
 			}
 		} else if resp.Agent != nil {
-			// A member's run on its squad's issue carries the squad context the
-			// leader already gets: roster, rules, its role, and how to hand off.
+			// A member's run carries the squad context the leader already gets:
+			// roster, rules, its role, and how to hand off. The squad is the one
+			// this claim resolved for the env overlay, never the issue's current
+			// assignee: a run delegated by another squad's leader executes with
+			// that squad's variables and must be told that squad's rules.
 			if agent, err := h.Queries.GetAgent(r.Context(), task.AgentID); err == nil {
-				if brief := squadMemberBriefingForClaim(r.Context(), h.Queries, issue, agent); brief != "" {
+				if brief := squadMemberBriefingForClaim(r.Context(), h.Queries, claimSquadID, issue.WorkspaceID, agent); brief != "" {
 					if strings.TrimSpace(resp.Agent.Instructions) == "" {
 						resp.Agent.Instructions = brief
 					} else {
