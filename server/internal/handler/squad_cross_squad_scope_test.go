@@ -268,14 +268,15 @@ func TestClaimUsesTheTasksSquadForEnvAndBriefing(t *testing.T) {
 }
 
 // TestHandoffFromAnotherSquadsRunIsNotThisSquadsHandoff pins the author side:
-// a run explicitly stamped with squad A is not a member turn of the squad the
-// issue is assigned to, so its @mention is an ordinary mention and records no
-// handoff against squad B.
+// a run stamped with squad A names an agent that is NOT a member of squad A, so
+// the mention stays an ordinary mention — no handoff is recorded, and the named
+// agent is not stamped with a squad it does not belong to.
 func TestHandoffFromAnotherSquadsRunIsNotThisSquadsHandoff(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
 	f := newCrossSquadFixture(t)
+	dbfx.Exec(t, `UPDATE squad SET handoff_mode = $1 WHERE id = $2`, service.SquadHandoffModeDirect, f.squadA)
 	authorTask := dbfx.Task(t, f.shared, testutil.Cols{
 		"runtime_id": f.runtimeShared, "issue_id": f.issueID, "status": "running",
 		"is_leader_task": false, "squad_id": f.squadA,
@@ -286,12 +287,70 @@ func TestHandoffFromAnotherSquadsRunIsNotThisSquadsHandoff(t *testing.T) {
 
 	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = $2`,
 		f.issueID, service.SquadHandoffAction); n != 0 {
-		t.Fatalf("recorded %d squad handoffs for a run that belongs to another squad, want none", n)
+		t.Fatalf("recorded %d squad handoffs for a mention of an agent outside the run's squad, want none", n)
 	}
 	var squadID *string
 	dbfx.QueryRow(t, `SELECT squad_id::text FROM agent_task_queue
 		WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, f.issueID, f.onlyB).Scan(&squadID)
 	if squadID != nil {
-		t.Fatalf("mention from another squad's run stamped squad_id = %s, want NULL", *squadID)
+		t.Fatalf("mention of an agent outside the run's squad stamped squad_id = %s, want NULL", *squadID)
 	}
+}
+
+// TestInvitedSquadsMemberPassStaysInTheInvitedSquad pins the second hop of an
+// invited squad's chain. A member another squad's leader delegated to on an
+// issue that belongs to a different squad claimed under the DELEGATING squad's
+// variables and briefing, and that briefing tells it to pass the issue on to a
+// member of that same squad. The named member must therefore run with that
+// squad's variables and rules too — even though the issue is assigned
+// elsewhere and the recipient is a member of both squads.
+func TestInvitedSquadsMemberPassStaysInTheInvitedSquad(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	f := newCrossSquadFixture(t)
+	dbfx.Exec(t, `UPDATE squad SET handoff_mode = $1 WHERE id = $2`, service.SquadHandoffModeDirect, f.squadA)
+
+	// The recipient belongs to BOTH squads and carries different member
+	// variables in each, so which squad ran it is visible in the claim.
+	recipientRuntime := dbfx.Runtime(t, "cross squad recipient runtime")
+	recipient := dbfx.Agent(t, "Cross Squad Recipient", recipientRuntime)
+	dbfx.Exec(t, `UPDATE agent SET custom_env = $1 WHERE id = $2`, `{"AGENT_ONLY":"r","SHARED":"agent"}`, recipient)
+	dbfx.SquadMember(t, f.squadA, "agent", recipient, testutil.Cols{
+		"custom_env": []byte(`{"SQUAD":"a","SHARED":"recipient-a"}`),
+	})
+	dbfx.SquadMember(t, f.squadB, "agent", recipient, testutil.Cols{
+		"custom_env": []byte(`{"SQUAD":"b","SHARED":"recipient-b"}`),
+	})
+
+	root := dbfx.Comment(t, f.issueID, "please take a look")
+	// Squad A's leader delegated this run on an issue assigned to squad B. The
+	// author run is live: a terminal run can post its final comment but may not
+	// start new work as its human, so the gate would refuse the mention.
+	authorTask := dbfx.Task(t, f.shared, testutil.Cols{
+		"runtime_id": f.runtimeShared, "issue_id": f.issueID, "status": "running",
+		"is_leader_task": false, "squad_id": f.squadA,
+		"originator_user_id": testUserID, "accountable_user_id": testUserID,
+	})
+
+	f.postAgentComment(t, f.shared, authorTask, root, handoffMention("agent", "Recipient", recipient)+" please review")
+
+	var squadID *string
+	dbfx.QueryRow(t, `SELECT squad_id::text FROM agent_task_queue
+		WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, f.issueID, recipient).Scan(&squadID)
+	if squadID == nil || *squadID != f.squadA {
+		t.Fatalf("queued pass squad_id = %v, want the invited squad A %s", squadID, f.squadA)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log
+		WHERE issue_id = $1 AND action = $2 AND details->>'kind' = 'member' AND details->>'squad_id' = $3`,
+		f.issueID, service.SquadHandoffAction, f.squadA); n != 1 {
+		t.Fatalf("recorded %d member handoffs for squad A, want exactly 1", n)
+	}
+
+	env, instructions := claimEnvAndInstructions(t, recipientRuntime)
+	want := map[string]string{"AGENT_ONLY": "r", "SHARED": "recipient-a", "SQUAD": "a"}
+	if !reflect.DeepEqual(env, want) {
+		t.Fatalf("claimed env = %v, want squad A's member variables %v", env, want)
+	}
+	wantMemberBriefing(t, instructions, "SQUAD-A-RULES", "SQUAD-B-RULES")
 }

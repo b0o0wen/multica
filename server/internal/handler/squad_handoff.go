@@ -44,7 +44,8 @@ const (
 )
 
 // squadHandoffAuthor is an agent comment written by a run of a direct-mode
-// squad's own leader or member on an issue assigned to that squad.
+// squad's own leader or member on an issue that run is executing for that
+// squad.
 type squadHandoffAuthor struct {
 	squad    db.Squad
 	agentID  pgtype.UUID
@@ -76,22 +77,39 @@ func (p *squadHandoffPlan) add(r squadHandoffRecord) {
 
 // directSquadHandoffAuthor resolves the squad context of an agent comment on a
 // direct-mode squad issue. It fails closed to nil — today's routing — whenever
-// the authoring run cannot be proven to be the squad's leader turn or a member
+// the authoring run cannot be proven to be that squad's leader turn or a member
 // turn on this very issue.
+//
+// The authoring run's OWN squad decides the context, not the squad the issue is
+// assigned to. A run another squad's leader delegated on an invited issue
+// already carries that squad's member variables and was handed that squad's
+// briefing — which, in direct mode, tells it to pass the issue on to a member
+// of that same squad. Resolving the pass against the issue's assignee would
+// route the next member to a different squad's environment than the one the
+// instruction promised, or fall through to an ordinary mention that claims the
+// assignee's variables at run time.
 func (h *Handler) directSquadHandoffAuthor(ctx context.Context, issue db.Issue, actorType, actorID string, authoringTaskID pgtype.UUID) *squadHandoffAuthor {
-	if actorType != "agent" || !authoringTaskID.Valid ||
-		!issue.AssigneeType.Valid || issue.AssigneeType.String != "squad" || !issue.AssigneeID.Valid {
-		return nil
-	}
-	squad, err := h.Queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{
-		ID:          issue.AssigneeID,
-		WorkspaceID: issue.WorkspaceID,
-	})
-	if err != nil || squad.ArchivedAt.Valid || squad.HandoffMode != service.SquadHandoffModeDirect {
+	if actorType != "agent" || !authoringTaskID.Valid {
 		return nil
 	}
 	task, err := h.Queries.GetAgentTask(ctx, authoringTaskID)
 	if err != nil || !task.AgentID.Valid || uuidToString(task.AgentID) != actorID || task.IssueID != issue.ID {
+		return nil
+	}
+	// A stamped run is that squad's delegation; an unstamped one is only squad
+	// work when the issue itself is assigned to a squad.
+	squadID := task.SquadID
+	if !squadID.Valid {
+		if !issue.AssigneeType.Valid || issue.AssigneeType.String != "squad" || !issue.AssigneeID.Valid {
+			return nil
+		}
+		squadID = issue.AssigneeID
+	}
+	squad, err := h.Queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{
+		ID:          squadID,
+		WorkspaceID: issue.WorkspaceID,
+	})
+	if err != nil || squad.ArchivedAt.Valid || squad.HandoffMode != service.SquadHandoffModeDirect {
 		return nil
 	}
 	if task.AgentID == squad.LeaderID {
@@ -101,13 +119,6 @@ func (h *Handler) directSquadHandoffAuthor(ctx context.Context, issue db.Issue, 
 		return &squadHandoffAuthor{squad: squad, agentID: task.AgentID, isLeader: true}
 	}
 	if task.IsLeaderTask || !h.isSquadAgentMember(ctx, squad, task.AgentID) {
-		return nil
-	}
-	// A run explicitly stamped with ANOTHER squad is that squad's delegation,
-	// not a member turn of the squad this issue is assigned to. Its env and its
-	// briefing already belong to the stamped squad, so it must not hand the
-	// issue on as a member of this one.
-	if task.SquadID.Valid && task.SquadID != squad.ID {
 		return nil
 	}
 	return &squadHandoffAuthor{squad: squad, agentID: task.AgentID}
