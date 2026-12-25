@@ -146,10 +146,98 @@ fi
 		t.Fatalf("expected childExitError(7), got %T %v", err, err)
 	}
 
-	// Blocked subcommand fails before even contacting the daemon.
-	t.Setenv("MULTICA_DAEMON_PORT", "")
+	// Blocked subcommands still fail closed while the managed proxy is active.
 	if err := runAppFeishu(nil, []string{"config", "set"}); err == nil || !strings.Contains(err.Error(), "blocked") {
 		t.Fatalf("expected hard block for config, got %v", err)
+	}
+}
+
+func TestRunAppFeishu_FallsBackToLocalLarkCLIWhenNotAttached(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is POSIX-only")
+	}
+
+	outFile := filepath.Join(t.TempDir(), "captured.txt")
+	binDir := t.TempDir()
+	fakeBin := filepath.Join(binDir, "lark-cli")
+	script := `#!/bin/sh
+printf 'ARGS=%s\nPROXY=%s\n' "$*" "$LARKSUITE_CLI_PROXY_ADDRESS" > "` + outFile + `"
+if [ "$1" = "fail-code" ]; then
+  exit 9
+fi
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("LARKSUITE_CLI_PROXY_ADDRESS", "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(daemonCLIAppErrorResponse{
+			Code:  "app_not_attached",
+			Error: "Feishu / Lark is not attached to this agent for this run.",
+		})
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("MULTICA_DAEMON_PORT", u.Port())
+	t.Setenv("MULTICA_TOKEN", "mat_live_task")
+
+	// With no Connected App attached, the local lark-cli runs with its own
+	// login state and keeps its normal subcommands.
+	for _, args := range [][]string{{"auth", "status"}, {"config", "show"}, {"event", "+subscribe"}} {
+		if err := runAppFeishu(nil, args); err != nil {
+			t.Fatalf("runAppFeishu(%v) failed: %v", args, err)
+		}
+		got, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "ARGS="+strings.Join(args, " ")) {
+			t.Fatalf("captured local lark-cli args missing %v:\n%s", args, got)
+		}
+		if !strings.Contains(string(got), "PROXY=\n") {
+			t.Fatalf("local fallback must not inject managed proxy env:\n%s", got)
+		}
+	}
+
+	// Non-zero local exit code propagates via childExitError.
+	err := runAppFeishu(nil, []string{"fail-code"})
+	var exitErr *childExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 9 {
+		t.Fatalf("expected childExitError(9), got %T %v", err, err)
+	}
+
+	// Outside a daemon task, the command also runs the local lark-cli.
+	t.Setenv("MULTICA_DAEMON_PORT", "")
+	if err := runAppFeishu(nil, []string{"auth", "status"}); err != nil {
+		t.Fatalf("runAppFeishu outside task failed: %v", err)
+	}
+}
+
+func TestRunAppFeishu_NotAttachedWithoutLocalCLI(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(daemonCLIAppErrorResponse{
+			Code:  "app_not_attached",
+			Error: "Feishu / Lark is not attached to this agent for this run.",
+		})
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("MULTICA_DAEMON_PORT", u.Port())
+	t.Setenv("MULTICA_TOKEN", "mat_live_task")
+
+	err := runAppFeishu(nil, []string{"skills", "list"})
+	if err == nil || !strings.Contains(err.Error(), "not attached") || !strings.Contains(err.Error(), "no local lark-cli") {
+		t.Fatalf("expected combined not-attached error, got %v", err)
 	}
 }
 

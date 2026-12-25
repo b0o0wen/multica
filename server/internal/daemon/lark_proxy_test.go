@@ -847,6 +847,32 @@ func TestIsolatedFeishuCLI_SkillsReadWriteAndBlockedEndToEnd(t *testing.T) {
 	if outAfter, errAfter := runCLI("app", "feishu", "docs", "+fetch"); errAfter == nil {
 		t.Fatalf("expected fail-closed after task exit, got output: %s", outAfter)
 	}
+
+	// 6. An unattached task falls back to the local lark-cli on PATH with its
+	// own login state instead of dead-ending on app_not_attached.
+	localBinDir := t.TempDir()
+	writeTestExecutable(t, filepath.Join(localBinDir, "lark-cli"), []byte("#!/bin/sh\necho \"local-lark-cli $*\"\n"))
+	d.registerActiveRepoCheckoutTask("mat_iso_local", activeRepoCheckoutTask{
+		TaskID:  "task-iso-local",
+		TaskCtx: t.Context(),
+	})
+	runLocalCLI := func(args ...string) (string, error) {
+		cmd := exec.Command(multicaBin, args...)
+		cmd.Env = []string{
+			"PATH=" + localBinDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME=" + t.TempDir(),
+			"MULTICA_DAEMON_PORT=" + strconv.Itoa(healthPort),
+			"MULTICA_TOKEN=mat_iso_local",
+			"MULTICA_TASK_ID=task-iso-local",
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	outLocal, errLocal := runLocalCLI("app", "feishu", "auth", "status")
+	if errLocal != nil || !strings.Contains(outLocal, "local-lark-cli auth status") {
+		t.Fatalf("unattached local fallback = (%q, %v), want local lark-cli output", outLocal, errLocal)
+	}
+	d.clearActiveRepoCheckoutTask("mat_iso_local")
 }
 
 // TestIsolatedOfficialLarkCLI_RealBinarySmoke exercises the real compiled

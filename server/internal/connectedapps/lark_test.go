@@ -533,17 +533,17 @@ func TestLarkRefreshTerminalReasonAndJSONEncoding(t *testing.T) {
 }
 
 // The gateway cannot see whether the daemon's sidecar and verified binary are
-// ready, so its hint defers to Connected Apps and never sends the agent to
-// `lark-cli` on PATH (MUL-11230).
-func TestCLIAppHintDefersToVerifiedBinary(t *testing.T) {
+// ready, so its hint defers to Connected Apps and allows a local lark-cli on
+// PATH as a fallback.
+func TestCLIAppHintDefersToConnectedApps(t *testing.T) {
 	text := cliAppHint()["content"].([]map[string]any)[0]["text"].(string)
-	for _, want := range []string{"multica app feishu", "LARK_CLI_PATH", "never `lark-cli` from `PATH`", "apps_request_connection", "unavailable"} {
+	for _, want := range []string{"multica app feishu", "LARK_CLI_PATH", "local `lark-cli` from `PATH`", "invoke directly", "apps_request_connection", "unavailable"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in %q", want, text)
 		}
 	}
-	if strings.Contains(text, "directly in your shell") || strings.Contains(text, "`lark-cli skills list`") {
-		t.Errorf("hint must not point at an unverified lark-cli: %q", text)
+	if strings.Contains(text, "never `lark-cli` from `PATH`") {
+		t.Errorf("hint must not forbid the local lark-cli: %q", text)
 	}
 }
 

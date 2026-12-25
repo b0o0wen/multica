@@ -42,8 +42,8 @@ var appListCmd = &cobra.Command{
 var appFeishuCmd = &cobra.Command{
 	Use:                "feishu [args...]",
 	Aliases:            []string{"lark"},
-	Short:              "Invoke Feishu / Lark CLI through Multica's managed auth proxy",
-	Long:               "Lazily activates Multica's local Feishu / Lark auth proxy and runs the verified official lark-cli binary for the active task.",
+	Short:              "Invoke Feishu / Lark CLI through Multica's managed auth proxy or the local lark-cli",
+	Long:               "Lazily activates Multica's local Feishu / Lark auth proxy and runs the verified official lark-cli binary for the active task when a Feishu / Lark Connected App is attached. When no Feishu / Lark Connected App is attached, runs the local lark-cli from PATH with its own login state.",
 	DisableFlagParsing: true,
 	RunE:               runAppFeishu,
 }
@@ -218,55 +218,42 @@ func runAppFeishu(_ *cobra.Command, args []string) error {
 		fmt.Fprintln(os.Stdout, "Examples:")
 		fmt.Fprintln(os.Stdout, "  multica app feishu skills list")
 		fmt.Fprintln(os.Stdout, "  multica app feishu skills read <skill>")
-		fmt.Fprintln(os.Stdout, "Blocked subcommands: config, auth, event +subscribe")
+		fmt.Fprintln(os.Stdout, "Runs the verified official lark-cli through Multica's managed auth proxy when a Feishu / Lark Connected App is attached to this run; otherwise runs the local lark-cli from PATH with its own login state.")
+		fmt.Fprintln(os.Stdout, "Blocked subcommands while the managed proxy is active: config, auth, event +subscribe")
 		return nil
 	}
-	if err := checkBlockedLarkSubcommand(args); err != nil {
-		return err
-	}
 
-	endpoint, token, err := daemonAppEndpoint("/apps/cli/activate")
-	if err != nil {
-		return err
-	}
-	payload, _ := json.Marshal(map[string]string{"app": "feishu"})
-	// Allow enough time for an on-demand binary download on the very first call.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	endpoint, token, err := daemonAppEndpoint("/apps/cli/activate")
+	if err != nil {
+		// Not inside a daemon task: the local lark-cli is the only path.
+		if found, localErr := runLocalLarkCLI(ctx, args); found {
+			return localErr
+		}
+		return err
+	}
+
+	act, appErr, err := activateFeishuCLI(ctx, endpoint, token)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	httpClient := &http.Client{Timeout: 120 * time.Second}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("activate Feishu / Lark CLI via daemon: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("read daemon activation response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		var errResp daemonCLIAppErrorResponse
-		if json.Unmarshal(body, &errResp) == nil && strings.TrimSpace(errResp.Error) != "" {
-			return errors.New(errResp.Error)
+	if appErr != nil {
+		if appErr.Code == "app_not_attached" {
+			// No Feishu / Lark Connected App is attached to this run. Local
+			// lark-cli stays usable directly with its own login state.
+			if found, localErr := runLocalLarkCLI(ctx, args); found {
+				return localErr
+			}
+			return fmt.Errorf("%s; no local lark-cli was found on PATH either", appErr.Error)
 		}
-		msg := strings.TrimSpace(string(body))
-		if msg == "" {
-			msg = resp.Status
-		}
-		return fmt.Errorf("activate Feishu / Lark CLI failed: %s", msg)
+		return errors.New(appErr.Error)
 	}
 
-	var act daemonCLIAppActivateResponse
-	if err := json.Unmarshal(body, &act); err != nil {
-		return fmt.Errorf("decode daemon activation response: %w", err)
+	// The managed proxy owns Feishu / Lark authentication in this run.
+	if err := checkBlockedLarkSubcommand(args); err != nil {
+		return err
 	}
 	if strings.TrimSpace(act.BinaryPath) == "" {
 		return fmt.Errorf("daemon returned empty Feishu / Lark CLI binary path")
@@ -286,6 +273,72 @@ func runAppFeishu(_ *cobra.Command, args []string) error {
 		return fmt.Errorf("run Feishu / Lark CLI: %w", err)
 	}
 	return nil
+}
+
+// activateFeishuCLI asks the daemon to activate the managed Feishu / Lark auth
+// proxy for the active task. A non-200 daemon response is returned as
+// appErr so callers can branch on its error code.
+func activateFeishuCLI(ctx context.Context, endpoint, token string) (*daemonCLIAppActivateResponse, *daemonCLIAppErrorResponse, error) {
+	payload, _ := json.Marshal(map[string]string{"app": "feishu"})
+	// Allow enough time for an on-demand binary download on the very first call.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	httpClient := &http.Client{Timeout: 120 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("activate Feishu / Lark CLI via daemon: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read daemon activation response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var errResp daemonCLIAppErrorResponse
+		if json.Unmarshal(body, &errResp) == nil && strings.TrimSpace(errResp.Error) != "" {
+			return nil, &errResp, nil
+		}
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return nil, nil, fmt.Errorf("activate Feishu / Lark CLI failed: %s", msg)
+	}
+
+	var act daemonCLIAppActivateResponse
+	if err := json.Unmarshal(body, &act); err != nil {
+		return nil, nil, fmt.Errorf("decode daemon activation response: %w", err)
+	}
+	return &act, nil, nil
+}
+
+// runLocalLarkCLI runs the host's own lark-cli from PATH with the inherited
+// environment (no managed proxy env), using its existing login state. It
+// returns found=false when no lark-cli is on PATH.
+func runLocalLarkCLI(ctx context.Context, args []string) (found bool, err error) {
+	bin, err := exec.LookPath("lark-cli")
+	if err != nil {
+		return false, nil
+	}
+	child := exec.CommandContext(ctx, bin, args...)
+	child.Stdin = os.Stdin
+	child.Stdout = os.Stdout
+	child.Stderr = os.Stderr
+	child.Env = os.Environ()
+	if err := child.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return true, &childExitError{code: exitErr.ExitCode()}
+		}
+		return true, fmt.Errorf("run local lark-cli: %w", err)
+	}
+	return true, nil
 }
 
 // buildManagedCLIAppChildEnv merges daemon-provided proxy env vars onto the

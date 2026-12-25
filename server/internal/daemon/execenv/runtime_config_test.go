@@ -939,6 +939,14 @@ func TestConnectedAppsBlockLivesOutsideBrief(t *testing.T) {
 	if !strings.Contains(out, "`multica app list` / `multica app feishu <args...>`") {
 		t.Errorf("brief Available Commands must include static multica app command pointer\n---\n%s", out)
 	}
+	for _, want := range []string{"local `lark-cli` may also be invoked directly", "without an attached Feishu / Lark app it runs the local `lark-cli` from `PATH`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("brief Available Commands must allow direct local lark-cli (%q missing)\n---\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "never run raw `lark-cli`") {
+		t.Errorf("brief Available Commands must not forbid local lark-cli\n---\n%s", out)
+	}
 }
 
 func TestConnectedAppsBlockRemoteAppUsesItsOwnServer(t *testing.T) {
@@ -981,7 +989,7 @@ func TestConnectedAppsBlockCLIAppUsesUnifiedCommand(t *testing.T) {
 		AccountScope: "personal", Level: "write", AccountStatus: "connected",
 		CLIBrand: "feishu", CLIAppID: "cli_abc", CLIBinaryMissing: true,
 	}})
-	for _, want := range []string{"multica daemon ensure-lark-cli", "MULTICA_LARK_CLI_PATH", "do not run raw `lark-cli` from `PATH`"} {
+	for _, want := range []string{"multica daemon ensure-lark-cli", "MULTICA_LARK_CLI_PATH", "local `lark-cli` on `PATH` may still be used directly"} {
 		if !strings.Contains(missingBlock, want) {
 			t.Errorf("missing binary guidance absent %q:\n%s", want, missingBlock)
 		}
@@ -1040,7 +1048,7 @@ func TestConnectedAppsBlockCLIAppStates(t *testing.T) {
 		want string
 	}{
 		{"ready", base, "CLI `multica app feishu`"},
-		{"not connected", notConnected, "Feishu / Lark (`feishu`, personal, write, not connected)"},
+		{"not connected", notConnected, "Feishu / Lark (`feishu`, personal, write, not connected — use the local `lark-cli` from `PATH` directly, or call `apps_request_connection` on `multica_apps` and end your turn)"},
 		{"proxy unavailable", proxyDown, "CLI proxy unavailable"},
 		{"binary missing", missing, "multica daemon ensure-lark-cli"},
 	}
@@ -1052,9 +1060,8 @@ func TestConnectedAppsBlockCLIAppStates(t *testing.T) {
 		if tc.name != "ready" && strings.Contains(block, "CLI `multica app feishu`") {
 			t.Errorf("%s: must not print ready CLI invocation when not ready:\n%s", tc.name, block)
 		}
-		hasEndTurn := strings.Contains(block, connectedAppsRequestConnectionLine)
-		if wantEndTurn := tc.name == "not connected"; hasEndTurn != wantEndTurn {
-			t.Errorf("%s: request-connection-and-end-turn line present=%v, want %v:\n%s", tc.name, hasEndTurn, wantEndTurn, block)
+		if strings.Contains(block, connectedAppsRequestConnectionLine) {
+			t.Errorf("%s: CLI app must carry its own fallback guidance instead of the generic end-turn line:\n%s", tc.name, block)
 		}
 	}
 }
@@ -1084,7 +1091,7 @@ func TestConnectedAppsBlockWithoutManagedMCP(t *testing.T) {
 			"CLI `multica app feishu`",
 		}},
 		{"cli not connected", []runtimeapps.ConnectedApp{notConnected}, []string{
-			"not connected — if the task needs it, ask the triggerer to connect it in Multica and end your turn",
+			"not connected — use the local `lark-cli` from `PATH` directly, or ask the triggerer to connect it in Multica and end your turn",
 		}},
 	}
 	for _, tc := range cases {
@@ -1140,7 +1147,7 @@ func TestConnectedAppsDeltaBlock(t *testing.T) {
 		t.Fatalf("unchanged app must not be repeated in delta:\n%s", delta)
 	}
 	disconnected := BuildConnectedAppsDeltaBlock([]runtimeapps.ConnectedApp{discord, feishuOn}, []runtimeapps.ConnectedApp{discord, feishuOff})
-	for _, want := range []string{"Updated: Feishu / Lark (`feishu`, personal, write, not connected).", connectedAppsRequestConnectionLine} {
+	for _, want := range []string{"Updated: Feishu / Lark (`feishu`, personal, write, not connected — use the local `lark-cli` from `PATH` directly, or call `apps_request_connection` on `multica_apps` and end your turn)."} {
 		if !strings.Contains(disconnected, want) {
 			t.Fatalf("CLI-only disconnect delta missing %q:\n%s", want, disconnected)
 		}

@@ -139,7 +139,7 @@ func (d *Daemon) cliAppsActivateHandler() http.HandlerFunc {
 				w,
 				http.StatusNotFound,
 				"app_not_attached",
-				"Feishu / Lark is not attached to this agent for this run. If this task requires Feishu / Lark, call apps_request_connection with app=\"feishu\" on multica_apps and end your turn.",
+				"Feishu / Lark is not attached to this agent for this run. Use the local `lark-cli` from `PATH` if available; if this task requires the managed Feishu / Lark connection, call apps_request_connection with app=\"feishu\" on multica_apps and end your turn.",
 				false,
 			)
 			return
@@ -193,7 +193,7 @@ func (d *Daemon) cliAppsActivateHandler() http.HandlerFunc {
 				w,
 				http.StatusServiceUnavailable,
 				"binary_missing",
-				"A compatible official lark-cli (>= v1.0.46) was not detected and could not be downloaded automatically on this runtime host. Do NOT run an unverified lark-cli from PATH. Ask the user to retry installation from the Feishu app / Runtime page, run `multica daemon ensure-lark-cli` (optionally with MULTICA_LARK_CLI_DOWNLOAD_BASE_URL), or set MULTICA_LARK_CLI_PATH.",
+				"A compatible official lark-cli (>= v1.0.46) was not detected and could not be downloaded automatically on this runtime host. Ask the user to retry installation from the Feishu app / Runtime page, run `multica daemon ensure-lark-cli` (optionally with MULTICA_LARK_CLI_DOWNLOAD_BASE_URL), or set MULTICA_LARK_CLI_PATH; a local `lark-cli` on PATH may still be used directly.",
 				larkApp.MCPUnavailable,
 			)
 			return

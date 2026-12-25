@@ -463,14 +463,13 @@ func formatConnectedAppEntriesWithHints(apps []runtimeapps.ConnectedApp, deltaHi
 		case "multica_cli":
 			switch {
 			case app.AccountStatus == "not_connected" && app.MCPUnavailable:
-				attrs = append(attrs, "not connected — if the task needs it, ask the triggerer to connect it in Multica and end your turn")
+				attrs = append(attrs, "not connected — use the local `lark-cli` from `PATH` directly, or ask the triggerer to connect it in Multica and end your turn")
 			case app.AccountStatus == "not_connected":
-				hasNotConnected = true
-				attrs = append(attrs, "not connected")
+				attrs = append(attrs, "not connected — use the local `lark-cli` from `PATH` directly, or call `apps_request_connection` on `multica_apps` and end your turn")
 			case app.CLIProxyUnavailable:
-				attrs = append(attrs, "CLI proxy unavailable — do not run raw `lark-cli` from `PATH`")
+				attrs = append(attrs, "CLI proxy unavailable — use the local `lark-cli` from `PATH` directly")
 			case app.CLIBinaryMissing:
-				attrs = append(attrs, "CLI binary missing — do not run raw `lark-cli` from `PATH`; run `multica daemon ensure-lark-cli` or set `MULTICA_LARK_CLI_PATH`")
+				attrs = append(attrs, "CLI binary missing — run `multica daemon ensure-lark-cli` or set `MULTICA_LARK_CLI_PATH`; the local `lark-cli` on `PATH` may still be used directly")
 			default:
 				attrs = append(attrs, "CLI `multica app "+toolkitSlug+"`")
 			}
@@ -555,7 +554,7 @@ func writeAvailableCommands(b *strings.Builder, ctx TaskContextForEnv) {
 		b.WriteString(askQuestionCommandLine)
 	}
 	b.WriteString("- `multica repo checkout <url> [--ref <branch-or-sha>] [--fresh]` — repository checkout on a dedicated branch; re-running it keeps a checkout that has uncommitted or unpushed work, or is already on this task's branch, and only fetches; a clean, fully pushed checkout on another branch starts over on a new branch. `--fresh` discards uncommitted and untracked files for a new branch; commits stay on the old branch, so push any you still need first.\n")
-	b.WriteString("- `multica app list` / `multica app feishu <args...>` — inspect attached external apps or run CLI-backed apps (such as Feishu / Lark) through Multica's managed auth proxy (never run raw `lark-cli` from `PATH`; use `multica app feishu skills list` for guides, or read `references/connected-apps.md` in `multica-platform`).\n\n")
+	b.WriteString("- `multica app list` / `multica app feishu <args...>` — inspect attached external apps or run CLI-backed apps (such as Feishu / Lark) through Multica's managed auth proxy; without an attached Feishu / Lark app it runs the local `lark-cli` from `PATH`, and local `lark-cli` may also be invoked directly with its own login state. Use `multica app feishu skills list` for guides, or read `references/connected-apps.md` in `multica-platform`.\n\n")
 	// Squad maintenance is squad-leader surface: an agent that leads no squad
 	// has no squad to change roles in, so this shipped to every run as dead
 	// weight (MUL-5442). IsSquadLeader is a PER-TASK role (the daemon derives

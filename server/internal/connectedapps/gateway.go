@@ -647,9 +647,10 @@ func (s *Service) refuseCall(ctx context.Context, rn *run, app db.AgentApp, call
 
 // cliAppHint defers to the run's Connected Apps instructions and unified
 // `multica app feishu` entry point (falling back to `LARK_CLI_PATH` on older
-// daemons), never pointing at an unverified `lark-cli` on PATH.
+// daemons). A local `lark-cli` on PATH remains usable directly when no
+// Connected App is attached.
 func cliAppHint() map[string]any {
-	return textResult("Feishu / Lark is a CLI app, not a gateway app. Follow the Feishu / Lark instructions under Connected Apps: run `multica app feishu <args...>` (or `LARK_CLI_PATH` on older daemons), never `lark-cli` from `PATH`, and if the CLI is unavailable, report that instead. For a not-connected account, an expired sign-in, or missing scopes, call apps_request_connection (passing `scopes` for additional permissions) and end your turn.", true)
+	return textResult("Feishu / Lark is a CLI app, not a gateway app. Follow the Feishu / Lark instructions under Connected Apps: run `multica app feishu <args...>` (or `LARK_CLI_PATH` on older daemons); when no Feishu / Lark Connected App is attached it runs the local `lark-cli` from `PATH`, which you may also invoke directly. If the CLI is unavailable, report that instead. For a not-connected account, an expired sign-in, or missing scopes, call apps_request_connection (passing `scopes` for additional permissions) and end your turn.", true)
 }
 
 func parseRequestedScopes(raw string) []string {
